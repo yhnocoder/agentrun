@@ -269,7 +269,7 @@ fn dry_run_with_sandbox_writes_tempdir_placeholder() {
     let work = env.work().to_string_lossy().into_owned();
     assert!(
         command.contains(&format!(
-            "--allowedTools 'Read,Glob,Grep,Edit(/{work}/**),Write(/{work}/**),Edit(//<tempdir>/**),Write(//<tempdir>/**),Task'"
+            "--allowedTools 'Read,Glob,Grep,Bash,Edit(/{work}/**),Write(/{work}/**),Edit(//<tempdir>/**),Write(//<tempdir>/**),Task'"
         )),
         "{command}"
     );
