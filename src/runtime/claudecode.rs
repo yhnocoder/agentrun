@@ -25,7 +25,7 @@ const LOGIN_FILE: &str = ".credentials.json";
 const PROJECTS_SUBDIR: &str = "projects";
 const TOOLS: [&str; 7] = ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "Task"];
 const ALLOWED_WITHOUT_SANDBOX: [&str; 6] = ["Read", "Edit", "Write", "Glob", "Grep", "Task"];
-const ALLOWED_WITH_SANDBOX: [&str; 3] = ["Read", "Glob", "Grep"];
+const ALLOWED_WITH_SANDBOX: [&str; 4] = ["Read", "Glob", "Grep", "Bash"];
 const PATH_TOOLS: [&str; 2] = ["Edit", "Write"];
 const PATTERN_CHARACTERS: [char; 7] = ['\\', '*', '?', '[', ']', '{', '}'];
 const WEB_FETCH_TOOL: &str = "WebFetch";
@@ -816,7 +816,7 @@ mod tests {
             "--tools".to_string(),
             "Read,Edit,Write,Glob,Grep,Bash,Task".to_string(),
             "--allowedTools".to_string(),
-            "Read,Glob,Grep,Edit(//work/repo/**),Write(//work/repo/**),Edit(//tmp/agentrun-abc/**),Write(//tmp/agentrun-abc/**),Task".to_string(),
+            "Read,Glob,Grep,Bash,Edit(//work/repo/**),Write(//work/repo/**),Edit(//tmp/agentrun-abc/**),Write(//tmp/agentrun-abc/**),Task".to_string(),
             "--settings".to_string(),
             r#"{"autoMemoryDirectory":"/tmp/agentrun-abc/claude-memory","sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,"filesystem":{"allowWrite":["/work/repo","/tmp/agentrun-abc"]},"network":{"allowedDomains":[]}}}"#.to_string(),
         ]);
@@ -956,7 +956,7 @@ mod tests {
         );
         assert_eq!(
             argv[18],
-            "Read,Glob,Grep,Edit(//work/repo/**),Write(//work/repo/**),Edit(//tmp/agentrun-abc/**),Write(//tmp/agentrun-abc/**),Task,WebFetch,WebSearch"
+            "Read,Glob,Grep,Bash,Edit(//work/repo/**),Write(//work/repo/**),Edit(//tmp/agentrun-abc/**),Write(//tmp/agentrun-abc/**),Task,WebFetch,WebSearch"
         );
         assert!(
             argv[20].ends_with(
@@ -1070,7 +1070,7 @@ mod tests {
         assert_eq!(sandboxed[16], "Read,Edit,Write,Glob,Grep,Bash");
         assert_eq!(
             sandboxed[18],
-            "Read,Glob,Grep,Edit(//work/repo/**),Write(//work/repo/**),Edit(//tmp/agentrun-abc/**),Write(//tmp/agentrun-abc/**)"
+            "Read,Glob,Grep,Bash,Edit(//work/repo/**),Write(//work/repo/**),Edit(//tmp/agentrun-abc/**),Write(//tmp/agentrun-abc/**)"
         );
         let open = argv_without_session_id(&launch(false, &["--no-subagents"]));
         assert_eq!(open[16], "Read,Edit,Write,Glob,Grep,Bash");
