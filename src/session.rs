@@ -129,9 +129,12 @@ impl Session {
             .iter()
             .map(|dir| dir.join(name))
             .chain(app.map(Path::to_path_buf))
-            .find(|candidate| is_executable(candidate))?;
+            .find(|candidate| is_executable(candidate) && !contains(cwd, candidate))?;
         if is_script(&executable) {
             for dir in dirs {
+                if std::env::split_paths(&self.path).any(|listed| listed == *dir) {
+                    continue;
+                }
                 if !self.path.is_empty() {
                     self.path.push(":");
                 }
@@ -755,13 +758,14 @@ mod tests {
             std::fs::write(path, content).unwrap();
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
         };
-        let find = || {
-            let caller = pairs(&[("PATH", "/usr/bin")]);
+        let find_with = |path: &str| {
+            let caller = pairs(&[("PATH", path)]);
             let mut session = Session::assemble(Runtime::Codex, &caller, &[], &[], &[]);
             let found = session.find_installed("tool", &dirs, Some(&app), &work);
             assert_eq!(var(&session, "PATH"), session.path.to_str());
             (found, session.path.into_string().unwrap())
         };
+        let find = || find_with("/usr/bin");
         let unchanged = "/usr/bin".to_string();
         install(&inside.join("tool"), "#!/bin/sh\n");
         assert_eq!(find(), (None, unchanged.clone()));
@@ -775,6 +779,17 @@ mod tests {
                 format!("/usr/bin:{}:{}", first.display(), second.display())
             )
         );
+        let listed = format!("{}:/usr/bin", first.display());
+        assert_eq!(
+            find_with(&listed),
+            (
+                Some(second.join("tool")),
+                format!("{listed}:{}", second.display())
+            )
+        );
+        std::os::unix::fs::symlink(inside.join("tool"), first.join("tool")).unwrap();
+        assert_eq!(find().0, Some(second.join("tool")));
+        std::fs::remove_file(first.join("tool")).unwrap();
         install(&first.join("tool"), "binary");
         assert_eq!(find(), (Some(first.join("tool")), unchanged));
     }

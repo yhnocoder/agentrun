@@ -96,8 +96,8 @@ GREETING='hello world'</code></pre>
   <li>只用于 macOS 上的 codex：<code>/Applications/ChatGPT.app/<wbr>Contents/Resources/<wbr>codex-cli/CodexCLI.app/<wbr>Contents/MacOS/codex</code>，它是 ChatGPT 桌面应用自带的 codex（<code>codex.rs</code> 的 <code>MACOS_APP_EXECUTABLE</code>）</li>
 </ol>
 <ul>
-  <li>这样找到的文件以 <code>#!</code> 开头时，把前三个目录加在会话 PATH 的末尾；是原生程序时不改 PATH。理由：npm 安装的运行时是 node 脚本，用绝对路径启动后仍要在 PATH 里找 <code>node</code>。命令继承运行时的环境，所以 agent 执行的命令也会看到这些目录。</li>
-  <li>跳过工作目录之内的目录，例如工作目录就是 <code>$HOME</code> 时跳过 <code>$HOME/.local/bin</code>。理由：agent 能写工作目录，它放进去的同名程序会在下一次运行时于沙箱之外启动。</li>
+  <li>这样找到的文件以 <code>#!</code> 开头时，把前三个目录里 PATH 还没有的加在会话 PATH 的末尾；是原生程序时不改 PATH。理由：npm 安装的运行时是 node 脚本，用绝对路径启动后仍要在 PATH 里找 <code>node</code>。命令继承运行时的环境，所以 agent 执行的命令也会看到这些目录。</li>
+  <li>跳过工作目录之内的目录，例如工作目录就是 <code>$HOME</code> 时跳过 <code>$HOME/.local/bin</code>；也跳过解析符号链接后位于工作目录之内的程序。doctor 没有 <code>--cwd</code>，按当前目录判断，所以要在运行时使用的工作目录里运行 doctor，结论才相同。理由：agent 能写工作目录，它写进去的程序会在下一次运行时于沙箱之外启动。</li>
 </ul>
 <p>PATH 不限制 agent 能执行哪些程序，agent 可以用绝对路径执行任何程序。限制 agent 的是沙箱的写范围与网络限制。</p>
 

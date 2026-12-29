@@ -14,6 +14,8 @@ use agentrun::runtime;
 use serde_json::Value;
 use support::env::{Env, write_script};
 
+const CONTAINS_EVERY_INSTALL_DIR: &str = "/";
+
 fn with_fake(name: &str) -> Env {
     Env::with(name, "#!/bin/sh\nexit 0\n")
 }
@@ -262,7 +264,17 @@ fn limits_are_for_claude_code_and_pi_and_must_be_positive() {
     for runtime in ["claude-code", "pi"] {
         let detail = assert_rejected(&run(
             &env,
-            &[&[runtime, "--cwd", "/", "--prompt", "hi"][..], &limits].concat(),
+            &[
+                &[
+                    runtime,
+                    "--cwd",
+                    CONTAINS_EVERY_INSTALL_DIR,
+                    "--prompt",
+                    "hi",
+                ][..],
+                &limits,
+            ]
+            .concat(),
         ));
         assert!(detail.ends_with("not found in PATH"), "{runtime}: {detail}");
     }
@@ -362,7 +374,7 @@ fn prompt_from_stdin_passes_prompt_checks() {
     let env = Env::new();
     let detail = assert_rejected(&run_with_stdin(
         &env,
-        &["claude-code", "--cwd", "/"],
+        &["claude-code", "--cwd", CONTAINS_EVERY_INSTALL_DIR],
         "fix the tests\n",
     ));
     assert_eq!(detail, "claude not found in PATH");
@@ -406,11 +418,23 @@ fn a_runtime_in_the_home_install_directory_is_used_with_its_interpreter() {
 fn runtime_missing_from_path_is_rejected() {
     let env = Env::new();
     assert_eq!(
-        assert_rejected(&run(&env, &["claude-code", "--cwd", "/", "--prompt", "hi"])),
+        assert_rejected(&run(
+            &env,
+            &[
+                "claude-code",
+                "--cwd",
+                CONTAINS_EVERY_INSTALL_DIR,
+                "--prompt",
+                "hi"
+            ]
+        )),
         "claude not found in PATH"
     );
     assert_eq!(
-        assert_rejected(&run(&env, &["pi", "--cwd", "/", "--prompt", "hi"])),
+        assert_rejected(&run(
+            &env,
+            &["pi", "--cwd", CONTAINS_EVERY_INSTALL_DIR, "--prompt", "hi"]
+        )),
         "pi not found in PATH"
     );
 }
@@ -1045,7 +1069,15 @@ fn runtime_is_found_through_path_option() {
     assert!(env.leftovers().is_empty());
     let output = command(
         &env,
-        &["codex", "--cwd", "/", "--sandbox", "off", "--prompt", "hi"],
+        &[
+            "codex",
+            "--cwd",
+            CONTAINS_EVERY_INSTALL_DIR,
+            "--sandbox",
+            "off",
+            "--prompt",
+            "hi",
+        ],
     )
     .env("PATH", &empty)
     .output()
