@@ -350,6 +350,9 @@ fn prepare(
         let outputs = [("--raw", &args.raw), ("--event-log", &args.event_log)];
         delivery::reject_own_outputs(&cwd, files, &outputs)?;
     }
+    if let (Some(raw), Some(event_log)) = (&args.raw, &args.event_log) {
+        delivery::reject_shared_output(raw, event_log)?;
+    }
     let raw = match &args.raw {
         Some(path) => Some((path.clone(), create_output("raw file", path)?)),
         None => None,

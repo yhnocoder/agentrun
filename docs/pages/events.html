@@ -397,7 +397,7 @@ interface RunUsage extends Usage {
     <tr><th>运行时</th><th><code>tokens</code> 与 <code>cost</code></th><th><code>subagents</code></th></tr>
   </thead>
   <tbody>
-    <tr><td>claude-code</td><td>最后一个 result 带 <code>modelUsage</code> 且之后没有新的模型调用时为 <code>all</code>；没有 result，result 之后又开始了模型调用，或者 <code>--resume</code> 时减不出这次运行的用量时为 <code>unknown</code></td><td>输出过 <code>subagent_start</code> 时为 <code>observed</code>，否则为 <code>none</code></td></tr>
+    <tr><td>claude-code</td><td>最后一个 result 带 <code>modelUsage</code> 且之后没有新的模型调用时为 <code>all</code>；没有 result，result 之后又有模型调用开始或 subagent 的调用还在继续，或者 <code>--resume</code> 时减不出这次运行的用量时为 <code>unknown</code></td><td>输出过 <code>subagent_start</code> 时为 <code>observed</code>，否则为 <code>none</code></td></tr>
     <tr><td>pi</td><td><code>all</code></td><td><code>none</code>，pi 没有 subagent</td></tr>
     <tr><td>codex</td><td>给出 <code>--no-subagents</code> 时为 <code>all</code>，但 <code>--resume</code> 时减不出这次运行的用量时为 <code>unknown</code>；没有给出时为 <code>unknown</code>。理由：没有依据说明 <code>turn.completed</code> 的用量是否含 subagent</td><td>给出 <code>--no-subagents</code> 时为 <code>none</code>；出现过 <code>collab_tool_call</code> 时为 <code>observed</code>；其余为 <code>unknown</code></td></tr>
     <tr><td>dsh</td><td>调用过 <code>subagent</code>、<code>subagent_fork</code> 或 <code>workflow</code> 时，从 dsh 的会话记录补上 subagent 的用量，补全时为 <code>all</code>，有 subagent 被中途终止时为 <code>unknown</code>，记录读不出时为 <code>main_only</code>；没有调用过时为 <code>all</code>。做法见<a href="run.html#dsh">dsh 一节</a></td><td>调用过这三个工具时为 <code>observed</code>，否则为 <code>none</code></td></tr>
@@ -472,7 +472,7 @@ interface RunUsage extends Usage {
   </tbody>
 </table>
 <ul>
-  <li>提示词、模型的文字、命令、路径、主机、subagent 的描述与 <code>detail</code> 都不写进日志。<code>log.rs</code> 用单独的 <code>Logged</code> 类型列出要写的字段，不从完整事件里删除字段。理由：以后给事件增加字段时，新字段默认不进日志。</li>
+  <li>提示词、模型的文字、命令、路径、主机、subagent 的描述与 <code>detail</code> 都不写进日志。<code>log.rs</code> 用单独的 <code>Logged</code> 类型列出要写的字段，不从完整事件里删除字段。工具名、<code>kind</code> 与 subagent 的 <code>model</code> 照原样写入，它们由模型在调用工具时填写。理由：以后给事件增加字段时，新字段默认不进日志。</li>
   <li>每个事件产生时立即写入，不经过缓冲，所以 agentrun 被 SIGKILL 时，之前的行都已经在文件里，只是没有 <code>end</code>。</li>
   <li>写入失败时（例如磁盘满），标准错误输出一行 <code>agentrun: cannot write the event log: 原因. The log stops here</code>，之后不再写，运行的结果与退出码不变。</li>
 </ul>

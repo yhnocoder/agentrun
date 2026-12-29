@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -15,6 +15,9 @@ const END_OF_COPIED_HISTORY: &str = "session/end-seed";
 const MODEL_CALL: &str = "assistant/message";
 const TURN_START: &str = "turn/start";
 const TURN_END: &str = "turn/end";
+const COMPLETED: &str = "completed";
+const MAX_LINE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct SubagentUsage {
@@ -28,13 +31,14 @@ pub fn has_plain_log(session: &Path) -> bool {
 
 pub fn read(sessions: &Path, main: &str) -> Option<SubagentUsage> {
     let mut usage = SubagentUsage::default();
+    let mut remaining = MAX_TOTAL_BYTES;
     let mut found = false;
     for project in subdirectories(sessions)? {
         for session in subdirectories(&project)? {
             if session.file_name().is_some_and(|name| name == main) {
                 continue;
             }
-            let session = read_session(&session)?;
+            let session = read_session(&session, &mut remaining)?;
             usage.calls.extend(session.calls);
             usage.unfinished |= session.unfinished;
             found = true;
@@ -43,39 +47,68 @@ pub fn read(sessions: &Path, main: &str) -> Option<SubagentUsage> {
     found.then_some(usage)
 }
 
-fn read_session(session: &Path) -> Option<SubagentUsage> {
-    if !has_plain_log(session) {
+fn read_session(session: &Path, remaining: &mut u64) -> Option<SubagentUsage> {
+    let path = session.join(PLAIN_LOG);
+    if !is_file(&path) {
         return None;
     }
-    let mut lines = BufReader::new(File::open(session.join(PLAIN_LOG)).ok()?)
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(&line.ok()?).ok());
-    let header = lines.next()??;
+    *remaining = remaining.checked_sub(std::fs::metadata(&path).ok()?.len())?;
+    let mut log = BufReader::new(File::open(&path).ok()?);
+    let header: Value = serde_json::from_slice(&next_line(&mut log)?).ok()?;
     if header["version"] != LOG_VERSION || header["origin"] != SUBAGENT_ORIGIN {
         return None;
     }
-    let mut in_copied_history = header["isSeeded"] == true;
-    let mut usage = SubagentUsage::default();
-    for line in lines {
-        let line = line?;
+    let mut own_history = header["isSeeded"] != true;
+    let mut open_turn = false;
+    let mut cut_short = false;
+    let mut calls = Vec::new();
+    loop {
+        let line = next_line(&mut log)?;
+        if line.is_empty() {
+            break;
+        }
+        if !line.ends_with(b"\n") {
+            cut_short = true;
+            break;
+        }
+        let line: Value = serde_json::from_slice(&line).ok()?;
         let data = &line["data"];
+        let usage = &data["usage"];
         match line["type"].as_str()? {
-            END_OF_COPIED_HISTORY => in_copied_history = false,
-            _ if in_copied_history => {}
-            TURN_START => usage.unfinished = true,
-            TURN_END => usage.unfinished = false,
-            MODEL_CALL => {
-                if !data["usage"].is_object() {
-                    return None;
-                }
-                let model = optional_string(&data["message"]["source"]["model"]);
-                usage.calls.push((model, counts(&data["usage"])));
+            END_OF_COPIED_HISTORY if data["inherited"] == true => {
+                own_history = true;
+                open_turn = false;
+                cut_short = false;
+                calls.clear();
             }
-            _ if data["usage"].is_object() => return None,
+            TURN_START => open_turn = true,
+            TURN_END => {
+                open_turn = false;
+                cut_short |= data["reason"]["kind"] != COMPLETED;
+            }
+            MODEL_CALL if usage.is_object() => {
+                let model = optional_string(&data["message"]["source"]["model"]);
+                calls.push((model, counts(usage)));
+            }
+            MODEL_CALL if data["interrupted"] == true => cut_short = true,
+            MODEL_CALL => return None,
+            _ if usage.is_object() => return None,
             _ => {}
         }
     }
-    (!in_copied_history).then_some(usage)
+    if !own_history {
+        calls.clear();
+    }
+    Some(SubagentUsage {
+        calls,
+        unfinished: open_turn || cut_short || !own_history,
+    })
+}
+
+fn next_line(log: &mut impl BufRead) -> Option<Vec<u8>> {
+    let mut line = Vec::new();
+    log.take(MAX_LINE_BYTES).read_until(b'\n', &mut line).ok()?;
+    ((line.len() as u64) < MAX_LINE_BYTES).then_some(line)
 }
 
 fn subdirectories(dir: &Path) -> Option<Vec<PathBuf>> {
@@ -107,6 +140,15 @@ mod tests {
 
     fn event(kind: &str) -> Value {
         json!({"type": kind, "data": {}})
+    }
+
+    fn turn(calls: &[Value]) -> Vec<Value> {
+        let end = json!({"type": TURN_END, "data": {"turn": 1, "reason": {"kind": "completed"}}});
+        [&[event(TURN_START)], calls, &[end]].concat()
+    }
+
+    fn end_of_copied_history() -> Value {
+        json!({"type": END_OF_COPIED_HISTORY, "data": {"inherited": true}})
     }
 
     fn call(input: u64) -> Value {
@@ -142,7 +184,6 @@ mod tests {
         let sessions = root.path();
         write(sessions, MAIN, &[json!("not read")]);
         assert_eq!(read(sessions, MAIN), None);
-        let turn = |calls: &[Value]| [&[event(TURN_START)], calls, &[event(TURN_END)]].concat();
         let new = [
             vec![header(4, "subagent", false)],
             turn(&[call(1), call(2)]),
@@ -152,6 +193,10 @@ mod tests {
             vec![header(4, "subagent", true)],
             turn(&[call(100)]),
             vec![event(END_OF_COPIED_HISTORY)],
+            turn(&[call(200)]),
+            vec![end_of_copied_history()],
+            turn(&[call(300)]),
+            vec![end_of_copied_history()],
             turn(&[call(3)]),
         ]
         .concat();
@@ -161,14 +206,69 @@ mod tests {
         assert_eq!(inputs(&usage), [Some(1), Some(2), Some(3)]);
         assert_eq!(usage.calls[0].0.as_deref(), Some("m"));
         assert!(!usage.unfinished);
-        write(
-            sessions,
-            "stopped",
-            &[header(4, "subagent", false), event(TURN_START), call(4)],
-        );
-        let usage = read(sessions, MAIN).unwrap();
-        assert_eq!(inputs(&usage).last(), Some(&Some(4)));
+    }
+
+    #[test]
+    fn a_subagent_that_was_cut_short_keeps_the_known_calls_and_is_unfinished() {
+        let subagent = header(4, "subagent", false);
+        let interrupted = json!({"type": MODEL_CALL, "data": {"interrupted": true}});
+        let aborted = json!({"type": TURN_END, "data": {"reason": {"kind": "aborted"}}});
+        let open = [event(TURN_START), call(1)];
+        for (lines, known) in [
+            (
+                [std::slice::from_ref(&subagent), &open[..]].concat(),
+                vec![Some(1)],
+            ),
+            (
+                [
+                    std::slice::from_ref(&subagent),
+                    &open[..],
+                    &[interrupted, aborted.clone()],
+                ]
+                .concat(),
+                vec![Some(1)],
+            ),
+            (
+                [
+                    std::slice::from_ref(&subagent),
+                    &open[..],
+                    &[aborted],
+                    &turn(&[call(2)]),
+                ]
+                .concat(),
+                vec![Some(1), Some(2)],
+            ),
+            (
+                [vec![header(4, "subagent", true)], turn(&[call(100)])].concat(),
+                vec![],
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            write(root.path(), "s", &lines);
+            let usage = read(root.path(), MAIN).unwrap();
+            assert_eq!(inputs(&usage), known, "{lines:?}");
+            assert!(usage.unfinished, "{lines:?}");
+        }
+        let root = tempfile::tempdir().unwrap();
+        let lines = [vec![subagent], turn(&[call(1)]), turn(&[call(2)])].concat();
+        let log = write(root.path(), "s", &lines).join(PLAIN_LOG);
+        let text = std::fs::read_to_string(&log).unwrap();
+        std::fs::write(&log, &text[..text.len() - 5]).unwrap();
+        let usage = read(root.path(), MAIN).unwrap();
+        assert_eq!(inputs(&usage), [Some(1), Some(2)]);
         assert!(usage.unfinished);
+    }
+
+    #[test]
+    fn oversized_logs_give_no_usage() {
+        let subagent = header(4, "subagent", false);
+        for size in [MAX_LINE_BYTES + 1024, 100 * 1024 * MAX_LINE_BYTES] {
+            let root = tempfile::tempdir().unwrap();
+            let log = write(root.path(), "s", &[subagent.clone(), call(1)]).join(PLAIN_LOG);
+            let file = std::fs::OpenOptions::new().write(true).open(log).unwrap();
+            file.set_len(size).unwrap();
+            assert_eq!(read(root.path(), MAIN), None);
+        }
     }
 
     #[test]
@@ -178,7 +278,6 @@ mod tests {
             vec![],
             vec![header(5, "subagent", false), call(1)],
             vec![header(4, "other", false), call(1)],
-            vec![header(4, "subagent", true), call(1)],
             vec![subagent.clone(), json!(1)],
             vec![subagent.clone(), event(MODEL_CALL)],
             vec![
@@ -194,14 +293,12 @@ mod tests {
     }
 
     #[test]
-    fn a_truncated_line_a_link_and_a_compressed_log_give_no_usage() {
+    fn a_link_and_a_compressed_log_give_no_usage() {
         let root = tempfile::tempdir().unwrap();
         let good = [header(4, "subagent", false), call(1)];
         let dir = write(root.path(), "s", &good);
         let log = dir.join(PLAIN_LOG);
         let text = std::fs::read_to_string(&log).unwrap();
-        std::fs::write(&log, &text[..text.len() - 5]).unwrap();
-        assert_eq!(read(root.path(), MAIN), None);
         let outside = root.path().join("outside");
         std::fs::write(&outside, &text).unwrap();
         std::fs::remove_file(&log).unwrap();

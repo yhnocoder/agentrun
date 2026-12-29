@@ -105,6 +105,16 @@ pub fn reject_own_outputs(
     Ok(())
 }
 
+pub fn reject_shared_output(raw: &Path, event_log: &Path) -> Result<(), String> {
+    let is_device = raw.metadata().is_ok_and(|metadata| !metadata.is_file());
+    match (location(raw), location(event_log)) {
+        (Some(raw), Some(event_log)) if raw == event_log && !is_device => {
+            Err("--raw and --event-log name the same file".to_string())
+        }
+        _ => Ok(()),
+    }
+}
+
 fn location(path: &Path) -> Option<PathBuf> {
     let path = std::path::absolute(path).ok()?;
     std::fs::canonicalize(&path).ok().or_else(|| {

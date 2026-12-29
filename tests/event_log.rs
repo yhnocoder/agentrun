@@ -159,6 +159,26 @@ fn rejected_and_dry_runs_write_no_log() {
 }
 
 #[test]
+fn the_raw_file_cannot_be_the_event_log() {
+    let env = Env::with("claude", "#!/bin/sh\n");
+    let log = env.root().join("log.jsonl");
+    let same = env.root().join("./log.jsonl");
+    let extra = [
+        "--event-log",
+        log.to_str().unwrap(),
+        "--raw",
+        same.to_str().unwrap(),
+    ];
+    let outcome = env.run_in_process("claude-code", &[], &extra, false);
+    assert_eq!(outcome.code, 2);
+    assert_eq!(
+        outcome.end()["detail"],
+        "--raw and --event-log name the same file"
+    );
+    assert!(!log.exists());
+}
+
+#[test]
 fn a_run_rejected_while_setting_up_keeps_the_older_log() {
     let env = Env::with("codex", "#!/bin/sh\n");
     let log = env.root().join("log.jsonl");

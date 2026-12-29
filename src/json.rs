@@ -29,11 +29,18 @@ pub fn joined_text(content: &Value) -> String {
     }
 }
 
-pub fn last_in_file<T>(path: &Path, marker: &str, read: impl Fn(&Value) -> Option<T>) -> Option<T> {
+pub fn last_in_file<T>(
+    path: &Path,
+    markers: &[&str],
+    read: impl Fn(&Value) -> Option<T>,
+) -> Option<T> {
     BufReader::new(File::open(path).ok()?)
         .split(b'\n')
         .map_while(Result::ok)
-        .filter(|line| String::from_utf8_lossy(line).contains(marker))
+        .filter(|line| {
+            let line = String::from_utf8_lossy(line);
+            markers.iter().any(|marker| line.contains(marker))
+        })
         .filter_map(|line| read(&serde_json::from_slice(&line).ok()?))
         .last()
 }

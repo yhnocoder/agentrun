@@ -36,6 +36,7 @@ const AUTO_MEMORY_VARIABLE: &str = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
 const AUTO_MEMORY_DISABLED: &str = "1";
 const AUTO_MEMORY_SUBDIR: &str = "claude-memory";
 const SAVED_TOTAL: &str = "cost-state";
+const SAVED_CALL: &str = "assistant";
 const SUBAGENT_TOOL: &str = "Task";
 const SUBAGENT_TOOL_NAMES: [&str; 2] = ["Agent", "Task"];
 const HANDBACK_TOOL: &str = "SubagentHandback";
@@ -78,6 +79,7 @@ struct LastResult {
     reported: Option<Reported>,
     this_run_only: bool,
     later_calls: Vec<PendingUsage>,
+    subagent_call_continued: bool,
 }
 
 struct Reported {
@@ -126,7 +128,7 @@ impl LastResult {
         match known {
             Some(later) => *later = call.clone(),
             None if new_call => self.later_calls.push(call.clone()),
-            None => {}
+            None => self.subagent_call_continued |= call.parent.is_some(),
         }
     }
 
@@ -441,10 +443,16 @@ impl Adapter for ClaudeCode {
         };
         self.resumed = invocation.resume.is_some();
         self.earlier = invocation.resume.as_ref().and_then(|saved| {
-            last_in_file(&saved.file, SAVED_TOTAL, |line| {
-                Reported::read(&line["modelUsage"], &line["totalCostUSD"])
-                    .filter(|_| line["type"] == SAVED_TOTAL)
+            last_in_file(&saved.file, &[SAVED_TOTAL, SAVED_CALL], |line| {
+                match line["type"].as_str() {
+                    Some(SAVED_TOTAL) => {
+                        Some(Reported::read(&line["modelUsage"], &line["totalCostUSD"]))
+                    }
+                    Some(SAVED_CALL) => Some(None),
+                    _ => None,
+                }
             })
+            .flatten()
         });
         self.saving = match (&invocation.args.session_dir, &invocation.resume) {
             (None, _) => Saving::Off,
@@ -589,6 +597,7 @@ impl Adapter for ClaudeCode {
                     this_run_only: !self.resumed || own.is_some(),
                     reported: own.or(reported),
                     later_calls: Vec::new(),
+                    subagent_call_continued: false,
                 });
                 Vec::new()
             }
@@ -612,7 +621,8 @@ impl Adapter for ClaudeCode {
             Some(result)
                 if result.reported.is_some()
                     && result.this_run_only
-                    && result.later_calls.is_empty() =>
+                    && result.later_calls.is_empty()
+                    && !result.subagent_call_continued =>
             {
                 Scope::All
             }
@@ -1616,6 +1626,38 @@ mod tests {
     }
 
     #[test]
+    fn the_earlier_total_is_read_from_the_saved_session_unless_calls_follow_it() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("s.jsonl");
+        let call = r#"{"type":"assistant","message":{"id":"m"}}"#;
+        let total = r#"{"type":"cost-state","sessionId":"27a3","totalCostUSD":0.25,"totalAPIDuration":882,"modelUsage":{"m1":{"inputTokens":60,"outputTokens":30,"thinkingTokens":26,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"costUSD":0.25}}}"#;
+        for (saved, input, scope) in [
+            (format!("{call}\n{total}\n"), 40, Scope::All),
+            (format!("{call}\n{total}\n{call}\n"), 100, Scope::Unknown),
+            (format!("{call}\n"), 100, Scope::Unknown),
+        ] {
+            std::fs::write(&file, saved).unwrap();
+            let mut invocation =
+                invocation(false, &["--session-dir", "/saved", "--resume", SAVED_ID]);
+            invocation.resume = Some(saved_session(&file));
+            let mut adapter = ClaudeCode::new();
+            adapter
+                .launch(Path::new("/usr/bin/claude"), &invocation)
+                .unwrap();
+            adapter.translate(
+                &json!({"type": "result", "result": "r", "total_cost_usd": 0.5, "modelUsage": {
+                    "m1": {"inputTokens": 100, "outputTokens": 40, "costUSD": 0.5}
+                }}),
+            );
+            assert_eq!(adapter.coverage().0, scope);
+            let Some(Record::RunUsage(usage)) = adapter.after_exit().pop() else {
+                panic!("no usage");
+            };
+            assert_eq!(usage.totals.input_tokens, Some(input));
+        }
+    }
+
+    #[test]
     fn result_gives_result_text_and_run_usage() {
         let mut adapter = ClaudeCode::new();
         let first =
@@ -1717,6 +1759,14 @@ mod tests {
 
         adapter.translate(&result(200, 0.5));
         assert_eq!(adapter.coverage().0, Scope::All);
+        adapter.translate(&assistant(
+            Some("S"),
+            "b",
+            "m2",
+            json!({"type": "text", "text": "t"}),
+            8,
+        ));
+        assert_eq!(adapter.coverage().0, Scope::Unknown);
         let usage = run_usage(&mut adapter);
         assert_eq!(usage.totals.input_tokens, Some(200));
         assert_eq!(usage.totals.cost_usd, Some(0.5));

@@ -360,7 +360,7 @@ cat > "$dir/child/session.v4.jsonl" <<'LINES'
 {"type":"session","version":4,"origin":"subagent","isSeeded":false}
 {"type":"turn/start","data":{"turn":1}}
 {"type":"assistant/message","data":{"message":{"source":{"model":"small"}},"usage":{"inputTokens":100,"outputTokens":20,"cacheReadTokens":0,"cacheWriteTokens":0}}}
-{"type":"turn/end","data":{"turn":1}}
+{"type":"turn/end","data":{"turn":1,"reason":{"kind":"completed"}}}
 LINES
 [ ! -e "$PWD/compressed" ] || mv "$dir/child/session.v4.jsonl" "$dir/child/session.v4.jsonl.zstd"
 cat <<'LINES'

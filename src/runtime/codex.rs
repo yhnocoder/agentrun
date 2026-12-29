@@ -235,7 +235,7 @@ impl Adapter for Codex {
         self.saving = invocation.args.session_dir.is_some();
         self.resumed = invocation.resume.is_some();
         self.earlier = invocation.resume.as_ref().and_then(|saved| {
-            last_in_file(&saved.file, SAVED_TOTAL, |line| {
+            last_in_file(&saved.file, &[SAVED_TOTAL], |line| {
                 let total = &line["payload"]["info"]["total_token_usage"];
                 (line["payload"]["type"] == SAVED_TOTAL && total.is_object()).then(|| counts(total))
             })
