@@ -84,15 +84,14 @@ pub fn tokens(count: u64) -> String {
     }
 }
 
-fn since<T: Copy + Default + PartialOrd + std::ops::Sub<Output = T>>(
+fn since<T: Copy + PartialOrd + std::ops::Sub<Output = T>>(
     total: Option<T>,
     earlier: Option<T>,
 ) -> Option<Option<T>> {
-    let earlier = earlier.unwrap_or_default();
-    match total {
-        None => Some(None),
-        Some(total) if total >= earlier => Some(Some(total - earlier)),
-        Some(_) => None,
+    match (total, earlier) {
+        (None, None) => Some(None),
+        (Some(total), Some(earlier)) if total >= earlier => Some(Some(total - earlier)),
+        _ => None,
     }
 }
 
@@ -281,16 +280,19 @@ mod tests {
     }
 
     #[test]
-    fn since_subtracts_the_earlier_total_unless_it_is_larger() {
-        let earlier = counts(Some(2), None, Some(5), Some(1));
+    fn since_needs_the_same_fields_and_no_larger_earlier_total() {
+        let earlier = counts(Some(2), None, Some(5), None);
         assert_eq!(
-            counts(Some(6), Some(3), Some(5), None).since(&earlier),
-            Some(counts(Some(4), Some(3), Some(0), None))
+            counts(Some(6), None, Some(5), None).since(&earlier),
+            Some(counts(Some(4), None, Some(0), None))
         );
-        assert_eq!(
-            counts(Some(1), Some(3), Some(5), None).since(&earlier),
-            None
-        );
+        for total in [
+            counts(Some(1), None, Some(5), None),
+            counts(Some(6), None, None, None),
+            counts(Some(6), Some(3), Some(5), None),
+        ] {
+            assert_eq!(total.since(&earlier), None);
+        }
     }
 
     #[test]

@@ -1646,7 +1646,7 @@ mod tests {
                 .unwrap();
             adapter.translate(
                 &json!({"type": "result", "result": "r", "total_cost_usd": 0.5, "modelUsage": {
-                    "m1": {"inputTokens": 100, "outputTokens": 40, "costUSD": 0.5}
+                    "m1": {"inputTokens": 100, "outputTokens": 40, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "costUSD": 0.5}
                 }}),
             );
             assert_eq!(adapter.coverage().0, scope);

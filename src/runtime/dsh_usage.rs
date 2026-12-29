@@ -83,7 +83,7 @@ fn read_session(session: &Path, remaining: &mut u64) -> Option<SubagentUsage> {
                 open_turn = false;
                 cut_short |= data["reason"]["kind"] != COMPLETED;
             }
-            MODEL_CALL if usage.is_object() => {
+            MODEL_CALL if usage["inputTokens"].is_u64() && usage["outputTokens"].is_u64() => {
                 let model = optional_string(&data["message"]["source"]["model"]);
                 calls.push((model, counts(usage)));
             }
@@ -304,6 +304,14 @@ mod tests {
             vec![header(4, "other", false), call(1)],
             vec![subagent.clone(), json!(1)],
             vec![subagent.clone(), event(MODEL_CALL)],
+            vec![
+                subagent.clone(),
+                json!({"type": MODEL_CALL, "data": {"usage": {}}}),
+            ],
+            vec![
+                subagent.clone(),
+                json!({"type": MODEL_CALL, "data": {"usage": {"inputTokens": 1}}}),
+            ],
             vec![
                 subagent.clone(),
                 json!({"type": "x", "data": {"usage": {"inputTokens": 1}}}),

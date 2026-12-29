@@ -1543,6 +1543,30 @@ mod tests {
     }
 
     #[test]
+    fn a_resumed_run_that_stops_reporting_cached_tokens_is_not_reported_as_complete() {
+        let mut codex = Codex::new();
+        codex.no_subagents = true;
+        codex.resumed = true;
+        codex.earlier = Some(counts(
+            &json!({"input_tokens": 100, "cached_input_tokens": 80, "output_tokens": 10}),
+        ));
+        let total = json!({"input_tokens": 200, "output_tokens": 20});
+        let records = translate(
+            &mut codex,
+            json!({"type": "turn.completed", "usage": total}),
+        );
+        assert_eq!(
+            records,
+            [Record::Usage {
+                parent: None,
+                model: None,
+                counts: counts(&total),
+            }]
+        );
+        assert_eq!(codex.coverage(), (Scope::Unknown, SubagentUse::None));
+    }
+
+    #[test]
     fn failure_rules_apply_in_order() {
         let long = "e".repeat(600);
         let mut codex = Codex::new();
