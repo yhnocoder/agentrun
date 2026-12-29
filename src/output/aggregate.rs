@@ -49,6 +49,10 @@ pub enum Record {
         model: Option<String>,
         counts: TokenCounts,
     },
+    EventlessUsage {
+        model: Option<String>,
+        counts: TokenCounts,
+    },
     RunUsage(Usage),
     Result {
         text: String,
@@ -243,6 +247,11 @@ impl Aggregator {
                             context_tokens: counts.context_tokens(),
                         })));
                 }
+                Record::EventlessUsage { model, counts } => self.usages.push(UsageEntry {
+                    parent: None,
+                    model,
+                    counts,
+                }),
                 Record::RunUsage(usage) => self.run_usage = Some(usage),
                 Record::Result { text } => self.result = Some(text),
                 Record::Debug(line) => translated.debug.push(line),

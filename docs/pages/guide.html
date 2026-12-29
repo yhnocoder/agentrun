@@ -226,8 +226,8 @@ Bash: ls missing.txt</div>
 {"cost_usd":0.0278451,"coverage":{"tokens":"all","cost":"all","subagents":"none"}}</div>
 <ul>
   <li><code>all</code>：全部用量都在里面，可以直接比较。</li>
-  <li><code>main_only</code>：只有主 agent 的用量，实际用量更多。dsh 启动 subagent 后是这样。</li>
-  <li><code>unknown</code>：不能确定是否完整。codex 没有给 <code>--no-subagents</code> 时，以及 claude-code 中途被终止时是这样。</li>
+  <li><code>main_only</code>：只有主 agent 的用量，实际用量更多。dsh 启动了 subagent、但 agentrun 读不出它们的用量时是这样，例如 dsh 升级后改变了会话记录的格式。</li>
+  <li><code>unknown</code>：不能确定是否完整。codex 没有给 <code>--no-subagents</code> 时，以及 claude-code 或 dsh 的 subagent 中途被终止时是这样。</li>
 </ul>
 <p>需要可以比较的数字时加 <code>--no-subagents</code>。text 格式的 <code>[end]</code> 行在后两种情况下写 <code>(main only)</code> 或 <code>(coverage unknown)</code>。</p>
 

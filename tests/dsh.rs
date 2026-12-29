@@ -189,15 +189,16 @@ fn fake_dsh_run_without_sandbox() {
             "tool-workflow",
             "tool-subagent-control",
             "tool-subagent-list-agents",
+            "session-persistence-jsonl",
             "agent-default-model",
             "llm-deepseek",
         ]
     );
     assert_eq!(
-        patch[12]["config"],
+        patch[13]["config"],
         json!({"provider": "deepseek-official", "model": "deepseek-v4-pro"})
     );
-    assert_eq!(patch[13]["config"], json!({"reasoningEffort": "low"}));
+    assert_eq!(patch[14]["config"], json!({"reasoningEffort": "low"}));
     assert_eq!(
         events[1..],
         [
@@ -349,6 +350,54 @@ fn a_run_that_completed_its_turn_is_finished_even_over_the_limit() {
     let end = support::events(&output).pop().unwrap();
     assert_eq!(end["status"], "finished");
     assert_eq!(end["result"], "done");
+}
+
+const SUBAGENT_DSH: &str = r#"#!/bin/sh
+cat > /dev/null
+dir="$DSH_HOME/sessions/--work--"
+mkdir -p "$dir/session-main" "$dir/child"
+cat > "$dir/child/session.v4.jsonl" <<'LINES'
+{"type":"session","version":4,"origin":"subagent","isSeeded":false}
+{"type":"turn/start","data":{"turn":1}}
+{"type":"assistant/message","data":{"message":{"source":{"model":"small"}},"usage":{"inputTokens":100,"outputTokens":20,"cacheReadTokens":0,"cacheWriteTokens":0}}}
+{"type":"turn/end","data":{"turn":1}}
+LINES
+[ ! -e "$PWD/compressed" ] || mv "$dir/child/session.v4.jsonl" "$dir/child/session.v4.jsonl.zstd"
+cat <<'LINES'
+{"type":"session","sessionId":"session-main"}
+{"type":"tool_call","callId":"c","tool":"subagent","input":{}}
+{"type":"tool_result","callId":"c","status":"completed","result":"started"}
+{"type":"status","phase":"step_end","usage":{"inputTokens":5,"outputTokens":6,"cacheReadTokens":0,"cacheWriteTokens":0}}
+{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}
+LINES
+"#;
+
+#[test]
+fn subagent_usage_is_added_from_the_session_logs() {
+    let env = Env::with("dsh", SUBAGENT_DSH);
+    let usage = || {
+        let output = run(
+            &env,
+            &["--sandbox", "off", "--model", "big", "--prompt", "hi"],
+        );
+        let events = support::events(&output);
+        let reports = events.iter().filter(|event| event["type"] == "usage");
+        assert_eq!(reports.count(), 1);
+        events.last().unwrap()["usage"].clone()
+    };
+    let all = usage();
+    assert_eq!(all["input_tokens"], 105);
+    assert_eq!(all["output_tokens"], 26);
+    assert_eq!(all["by_model"]["big"]["input_tokens"], 5);
+    assert_eq!(all["by_model"]["small"]["input_tokens"], 100);
+    assert_eq!(
+        all["coverage"],
+        json!({"tokens": "all", "cost": null, "subagents": "observed"})
+    );
+    std::fs::write(env.work().join("compressed"), "").unwrap();
+    let main_only = usage();
+    assert_eq!(main_only["input_tokens"], 5);
+    assert_eq!(main_only["coverage"]["tokens"], "main_only");
 }
 
 const SESSION_DSH: &str = r#"#!/bin/sh

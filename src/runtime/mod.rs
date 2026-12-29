@@ -1,6 +1,7 @@
 pub mod claudecode;
 pub mod codex;
 pub mod dsh;
+mod dsh_usage;
 pub mod pi;
 
 use std::ffi::{OsStr, OsString};
