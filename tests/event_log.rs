@@ -158,6 +158,29 @@ fn rejected_and_dry_runs_write_no_log() {
     assert!(detail.starts_with("cannot create event log "), "{detail}");
 }
 
+#[test]
+fn a_run_rejected_while_setting_up_keeps_the_older_log() {
+    let env = Env::with("codex", "#!/bin/sh\n");
+    let log = env.root().join("log.jsonl");
+    std::fs::write(&log, "older\n").unwrap();
+    let output = env
+        .command(&[
+            "codex",
+            "--sandbox",
+            "off",
+            "--event-log",
+            "log.jsonl",
+            "--prompt",
+            "hi",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("codex login file"), "{stderr}");
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "older\n");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_failed_write_is_reported_once_and_does_not_change_the_result() {

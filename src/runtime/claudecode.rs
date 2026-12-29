@@ -58,6 +58,7 @@ pub struct ClaudeCode {
     pending_usages: Vec<PendingUsage>,
     call_ids: HashMap<Option<String>, String>,
     last_result: Option<LastResult>,
+    resumed: bool,
     earlier: Option<Reported>,
     session_id: String,
     saving: Saving,
@@ -75,6 +76,7 @@ struct LastResult {
     is_error: bool,
     text: Option<String>,
     reported: Option<Reported>,
+    this_run_only: bool,
     later_calls: Vec<PendingUsage>,
 }
 
@@ -95,11 +97,7 @@ impl Reported {
         })
     }
 
-    fn since(self, earlier: &Reported) -> Reported {
-        self.subtract(earlier).unwrap_or(self)
-    }
-
-    fn subtract(&self, earlier: &Reported) -> Option<Reported> {
+    fn since(&self, earlier: &Reported) -> Option<Reported> {
         let cost = |total_cost_usd| TokenCounts {
             cost_usd: total_cost_usd,
             ..TokenCounts::default()
@@ -441,6 +439,7 @@ impl Adapter for ClaudeCode {
             Some(saved) => saved.id.clone(),
             None => Uuid::new_v4().to_string(),
         };
+        self.resumed = invocation.resume.is_some();
         self.earlier = invocation.resume.as_ref().and_then(|saved| {
             last_in_file(&saved.file, SAVED_TOTAL, |line| {
                 Reported::read(&line["modelUsage"], &line["totalCostUSD"])
@@ -580,13 +579,15 @@ impl Adapter for ClaudeCode {
             Some("system") => self.translate_system(line),
             Some("result") => {
                 let reported = Reported::read(&line["modelUsage"], &line["total_cost_usd"]);
+                let own = match (&reported, &self.earlier) {
+                    (Some(total), Some(earlier)) => total.since(earlier),
+                    _ => None,
+                };
                 self.last_result = Some(LastResult {
                     is_error: line["is_error"] == Value::Bool(true),
                     text: optional_string(&line["result"]),
-                    reported: match &self.earlier {
-                        Some(earlier) => reported.map(|total| total.since(earlier)),
-                        None => reported,
-                    },
+                    this_run_only: !self.resumed || own.is_some(),
+                    reported: own.or(reported),
                     later_calls: Vec::new(),
                 });
                 Vec::new()
@@ -608,7 +609,11 @@ impl Adapter for ClaudeCode {
 
     fn coverage(&self) -> (Scope, SubagentUse) {
         let scope = match &self.last_result {
-            Some(result) if result.reported.is_some() && result.later_calls.is_empty() => {
+            Some(result)
+                if result.reported.is_some()
+                    && result.this_run_only
+                    && result.later_calls.is_empty() =>
+            {
                 Scope::All
             }
             _ => Scope::Unknown,
@@ -1584,28 +1589,30 @@ mod tests {
     fn a_resumed_run_reports_only_its_own_usage() {
         let total = |models: Value, cost: f64| json!({"type": "result", "result": "r", "modelUsage": models, "total_cost_usd": cost});
         let model = |input: u64, cost: f64| json!({"inputTokens": input, "costUSD": cost});
-        let usage = |result: &Value| {
+        let saved = json!({"m1": model(100, 0.5), "m2": model(10, 0.25)});
+        let usage = |saved: &Value, result: &Value| {
             let mut adapter = ClaudeCode::new();
-            adapter.earlier = Reported::read(
-                &json!({"m1": model(100, 0.5), "m2": model(10, 0.25)}),
-                &json!(0.75),
-            );
+            adapter.resumed = true;
+            adapter.earlier = Reported::read(saved, &json!(0.75));
             adapter.translate(result);
+            let (scope, _) = adapter.coverage();
             match adapter.after_exit().pop() {
-                Some(Record::RunUsage(usage)) => usage,
+                Some(Record::RunUsage(usage)) => (usage, scope),
                 other => panic!("{other:?}"),
             }
         };
-        let resumed = usage(&total(
-            json!({"m1": model(140, 0.75), "m2": model(10, 0.25)}),
-            1.0,
-        ));
+        let both = total(json!({"m1": model(140, 0.75), "m2": model(10, 0.25)}), 1.0);
+        let (resumed, scope) = usage(&saved, &both);
+        assert_eq!(scope, Scope::All);
         assert_eq!(resumed.totals.input_tokens, Some(40));
         assert_eq!(resumed.totals.cost_usd, Some(0.25));
         assert!(!resumed.by_model.contains_key("m2"));
-        let own_total = usage(&total(json!({"m1": model(40, 0.25)}), 0.25));
-        assert_eq!(own_total.totals.input_tokens, Some(40));
-        assert_eq!(own_total.totals.cost_usd, Some(0.25));
+        let smaller = total(json!({"m1": model(40, 0.25)}), 0.25);
+        for (saved, result, input) in [(&saved, &smaller, 40), (&Value::Null, &both, 150)] {
+            let (unknown, scope) = usage(saved, result);
+            assert_eq!(scope, Scope::Unknown);
+            assert_eq!(unknown.totals.input_tokens, Some(input));
+        }
     }
 
     #[test]

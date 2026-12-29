@@ -114,6 +114,28 @@ fn an_invalid_manifest_is_rejected_before_the_runtime_starts() {
 }
 
 #[test]
+fn a_file_agentrun_writes_itself_cannot_be_expected() {
+    let env = env("touch started");
+    let own = env.work().join("own.jsonl");
+    for option in ["--raw", "--event-log"] {
+        let extra = [
+            "--expect",
+            r#"{"files":["own.jsonl"]}"#,
+            option,
+            own.to_str().unwrap(),
+        ];
+        let outcome = env.run_in_process("claude-code", &[], &extra, false);
+        assert_eq!(outcome.code, 2);
+        assert_eq!(
+            outcome.end()["detail"],
+            format!(r#"--expect: "own.jsonl" is the file agentrun writes for {option}"#)
+        );
+        assert!(!own.exists());
+    }
+    assert!(!env.work().join("started").exists());
+}
+
+#[test]
 fn without_expect_the_delivery_is_null_and_text_has_no_check_line() {
     let env = env("true");
     let outcome = env.run_in_process("claude-code", &[], &[], false);

@@ -105,7 +105,6 @@ struct Ready {
     adapter: Box<dyn Adapter>,
     executable: PathBuf,
     raw: Option<(PathBuf, File)>,
-    event_log: Option<File>,
     expected: Option<Vec<String>>,
 }
 
@@ -280,10 +279,15 @@ fn set_up(
         invocation,
         adapter,
         raw,
-        event_log,
         expected,
         ..
     } = ready;
+    let event_log = invocation
+        .args
+        .event_log
+        .as_deref()
+        .map(|path| create_output("event log", path))
+        .transpose()?;
     Ok(Prepared::Execute(Box::new(Resources {
         invocation,
         adapter,
@@ -342,6 +346,10 @@ fn prepare(
         .as_deref()
         .map(delivery::read_manifest)
         .transpose()?;
+    if let Some(files) = &expected {
+        let outputs = [("--raw", &args.raw), ("--event-log", &args.event_log)];
+        delivery::reject_own_outputs(&cwd, files, &outputs)?;
+    }
     let raw = match &args.raw {
         Some(path) => Some((path.clone(), create_output("raw file", path)?)),
         None => None,
@@ -361,12 +369,6 @@ fn prepare(
     if let Some(dir) = args.session_dir.as_deref().filter(|_| !args.dry_run) {
         transcript::create_store(&transcript::store(dir, runtime))?;
     }
-    let event_log = args
-        .event_log
-        .as_deref()
-        .filter(|_| !args.dry_run)
-        .map(|path| create_output("event log", path))
-        .transpose()?;
     let invocation = Invocation {
         images,
         format,
@@ -381,7 +383,6 @@ fn prepare(
         adapter,
         executable,
         raw,
-        event_log,
         expected,
     })
 }

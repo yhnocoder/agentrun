@@ -195,7 +195,7 @@ pub(super) fn execute(
 }
 
 fn agent_writable_notes(invocation: &Invocation) -> Vec<String> {
-    // why(#117): 依赖 prepare 已经创建了会话目录与日志文件，contains 才能跟随符号链接比较；移到创建之前时只能按字面比较
+    // why(#117): 依赖启动前已经创建了会话目录与日志文件，contains 才能跟随符号链接比较；移到创建之前时只能按字面比较
     let args = &invocation.args;
     let paths = [
         ("--session-dir", &args.session_dir, "the saved sessions"),

@@ -86,6 +86,33 @@ fn relative(file: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+pub fn reject_own_outputs(
+    cwd: &Path,
+    files: &[String],
+    outputs: &[(&str, &Option<PathBuf>)],
+) -> Result<(), String> {
+    for (option, path) in outputs {
+        let Some(output) = path.as_deref().and_then(location) else {
+            continue;
+        };
+        let taken = |file: &&String| location(&cwd.join(file)).as_ref() == Some(&output);
+        if let Some(file) = files.iter().find(taken) {
+            return Err(format!(
+                "--expect: {file:?} is the file agentrun writes for {option}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn location(path: &Path) -> Option<PathBuf> {
+    let path = std::path::absolute(path).ok()?;
+    std::fs::canonicalize(&path).ok().or_else(|| {
+        let parent = std::fs::canonicalize(path.parent()?).ok()?;
+        Some(parent.join(path.file_name()?))
+    })
+}
+
 impl Expected {
     pub fn before_run(cwd: &Path, files: &[String]) -> Expected {
         Expected {

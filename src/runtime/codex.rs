@@ -100,7 +100,9 @@ pub struct Codex {
     started_items: HashSet<String>,
     no_subagents: bool,
     used_subagents: bool,
-    earlier: TokenCounts,
+    resumed: bool,
+    earlier: Option<TokenCounts>,
+    session_total: bool,
 }
 
 impl Codex {
@@ -231,17 +233,13 @@ impl Adapter for Codex {
         let home = home_path(&invocation.tempdir);
         self.home = home.clone();
         self.saving = invocation.args.session_dir.is_some();
-        self.earlier = invocation
-            .resume
-            .as_ref()
-            .and_then(|saved| {
-                last_in_file(&saved.file, SAVED_TOTAL, |line| {
-                    let total = &line["payload"]["info"]["total_token_usage"];
-                    (line["payload"]["type"] == SAVED_TOTAL && total.is_object())
-                        .then(|| counts(total))
-                })
+        self.resumed = invocation.resume.is_some();
+        self.earlier = invocation.resume.as_ref().and_then(|saved| {
+            last_in_file(&saved.file, SAVED_TOTAL, |line| {
+                let total = &line["payload"]["info"]["total_token_usage"];
+                (line["payload"]["type"] == SAVED_TOTAL && total.is_object()).then(|| counts(total))
             })
-            .unwrap_or_default();
+        });
         self.session_id = invocation.resume.as_ref().map(|saved| saved.id.clone());
         let network = invocation.args.network;
         let mut argv = vec![executable.to_string_lossy().into_owned()];
@@ -370,10 +368,15 @@ impl Adapter for Codex {
             Some("turn.completed") => {
                 self.turn_completed = true;
                 let total = counts(&line["usage"]);
+                let own = self
+                    .earlier
+                    .as_ref()
+                    .and_then(|earlier| total.since(earlier));
+                self.session_total = self.resumed && own.is_none();
                 vec![Record::Usage {
                     parent: None,
                     model: self.model.clone(),
-                    counts: total.since(&self.earlier).unwrap_or(total),
+                    counts: own.unwrap_or(total),
                 }]
             }
             Some("turn.failed") => {
@@ -394,7 +397,12 @@ impl Adapter for Codex {
 
     fn coverage(&self) -> (Scope, SubagentUse) {
         if self.no_subagents {
-            (Scope::All, SubagentUse::None)
+            let scope = if self.session_total {
+                Scope::Unknown
+            } else {
+                Scope::All
+            };
+            (scope, SubagentUse::None)
         } else if self.used_subagents {
             (Scope::Unknown, SubagentUse::Observed)
         } else {
@@ -1503,6 +1511,35 @@ mod tests {
         assert_eq!(codex.coverage(), (Scope::Unknown, SubagentUse::Observed));
         codex.no_subagents = true;
         assert_eq!(codex.coverage(), (Scope::All, SubagentUse::None));
+    }
+
+    #[test]
+    fn a_resumed_run_whose_own_usage_is_unknown_is_not_reported_as_complete() {
+        let earlier = |input| {
+            Some(TokenCounts {
+                input_tokens: Some(input),
+                ..TokenCounts::default()
+            })
+        };
+        for (earlier, input, scope) in [
+            (earlier(30), 10, Scope::All),
+            (earlier(50), 40, Scope::Unknown),
+            (None, 40, Scope::Unknown),
+        ] {
+            let mut codex = Codex::new();
+            codex.no_subagents = true;
+            codex.resumed = true;
+            codex.earlier = earlier;
+            let records = translate(
+                &mut codex,
+                json!({"type":"turn.completed","usage":{"input_tokens":40}}),
+            );
+            let [Record::Usage { counts, .. }] = &records[..] else {
+                panic!("{records:?}");
+            };
+            assert_eq!(counts.input_tokens, Some(input));
+            assert_eq!(codex.coverage(), (scope, SubagentUse::None));
+        }
     }
 
     #[test]
