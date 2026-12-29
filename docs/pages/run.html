@@ -598,9 +598,9 @@ agentrun variables: (none)</div>
 <p>输出里的用量也只有主会话的。调用过 <code>subagent</code>、<code>subagent_fork</code> 或 <code>workflow</code> 时，<code>after_exit</code> 用 <code>dsh_usage::read</code> 读 <code>dsh-home/sessions/</code> 下各个 subagent 的 <code>session.v4.jsonl</code>，把每条 <code>assistant/message</code> 的 <code>data.usage</code> 作为 <code>Record::EventlessUsage</code> 计入 <code>end.usage</code>，不输出 <code>usage</code> 事件。规则：</p>
 <ul>
   <li><code>subagent_fork</code> 的记录开头复制了主会话的历史，以 <code>data.inherited</code> 为 true 的 <code>session/end-seed</code> 结束，有多个时以最后一个为准，只计入它之后的调用。没有 <code>inherited</code> 的 <code>session/end-seed</code> 是继续会话时写的，不是边界。同一条事件的 <code>data.stream</code> 里另有一份相同的用量，不读。</li>
-  <li>这是 dsh 的内部格式。第一行的 <code>version</code> 不是 4、<code>origin</code> 不是 <code>subagent</code>、有一行不是 JSON、没有被中断的 <code>assistant/message</code> 没有用量、其他事件带了用量，一行达到 16 MiB（<code>MAX_LINE_BYTES</code>）、所有记录合计超过 256 MiB（<code>MAX_TOTAL_BYTES</code>），或者找不到任何 subagent 的记录时，全部不采用，<code>coverage.tokens</code> 为 <code>main_only</code>。理由：少报时必须标明，不能给出一个看起来完整的数字。</li>
+  <li>这是 dsh 的内部格式。第一行的 <code>version</code> 不是 4、<code>origin</code> 不是 <code>subagent</code>、有一行不是 JSON、没有被中断的 <code>assistant/message</code> 没有用量、其他事件带了用量，一行达到 16 MiB（<code>MAX_LINE_BYTES</code>）、所有记录合计达到 256 MiB（<code>MAX_TOTAL_BYTES</code>），或者找不到任何 subagent 的记录时，全部不采用，<code>coverage.tokens</code> 为 <code>main_only</code>。理由：少报时必须标明，不能给出一个看起来完整的数字。</li>
   <li>某个 subagent 有一轮没有正常完成（例如运行超时或被主 agent 停止），或者记录的最后一行只写了一部分时，计入已有的用量，<code>coverage.tokens</code> 为 <code>unknown</code>。</li>
-  <li>记录在会话临时目录里，沙箱里的 agent 能改写它，所以这些数字只用于统计，不用于 <code>--max-tokens</code>。读取时不跟随符号链接，大小有上限，理由：agent 可以放一个很大的文件使 agentrun 内存不足。</li>
+  <li>记录在会话临时目录里，沙箱里的 agent 能改写它，所以这些数字只用于统计，不用于 <code>--max-tokens</code>。打开记录时不跟随符号链接，也不等待管道，打开之后再确认它是普通文件；大小有上限，按实际读到的字节数计算。理由：agent 可以写这个目录，它留下的进程可能在读取期间替换或增大文件，使 agentrun 一直等待或内存不足。</li>
 </ul>
 <div class="term"><span class="prompt">$</span> agentrun dsh --format text --prompt "给 greet.py 写一个测试并运行"
 [main] prompt 给 greet.py 写一个测试并运行

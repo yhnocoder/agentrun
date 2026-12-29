@@ -162,20 +162,27 @@ fn rejected_and_dry_runs_write_no_log() {
 fn the_raw_file_cannot_be_the_event_log() {
     let env = Env::with("claude", "#!/bin/sh\n");
     let log = env.root().join("log.jsonl");
-    let same = env.root().join("./log.jsonl");
-    let extra = [
-        "--event-log",
-        log.to_str().unwrap(),
-        "--raw",
-        same.to_str().unwrap(),
-    ];
-    let outcome = env.run_in_process("claude-code", &[], &extra, false);
-    assert_eq!(outcome.code, 2);
-    assert_eq!(
-        outcome.end()["detail"],
-        "--raw and --event-log name the same file"
-    );
+    let rejected = |same: &Path| {
+        let extra = [
+            "--event-log",
+            log.to_str().unwrap(),
+            "--raw",
+            same.to_str().unwrap(),
+        ];
+        let outcome = env.run_in_process("claude-code", &[], &extra, false);
+        assert_eq!(outcome.code, 2);
+        assert_eq!(
+            outcome.end()["detail"],
+            "--raw and --event-log name the same file"
+        );
+    };
+    rejected(&env.root().join("./log.jsonl"));
     assert!(!log.exists());
+    std::fs::write(&log, "older\n").unwrap();
+    let linked = env.root().join("linked.jsonl");
+    std::fs::hard_link(&log, &linked).unwrap();
+    rejected(&linked);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "older\n");
 }
 
 #[test]

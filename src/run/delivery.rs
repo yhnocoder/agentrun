@@ -106,13 +106,16 @@ pub fn reject_own_outputs(
 }
 
 pub fn reject_shared_output(raw: &Path, event_log: &Path) -> Result<(), String> {
-    let is_device = raw.metadata().is_ok_and(|metadata| !metadata.is_file());
-    match (location(raw), location(event_log)) {
-        (Some(raw), Some(event_log)) if raw == event_log && !is_device => {
-            Err("--raw and --event-log name the same file".to_string())
+    let same = match (raw.metadata(), event_log.metadata()) {
+        (Ok(raw), Ok(event_log)) => {
+            raw.is_file() && (raw.dev(), raw.ino()) == (event_log.dev(), event_log.ino())
         }
-        _ => Ok(()),
+        _ => location(raw).is_some_and(|raw| location(event_log) == Some(raw)),
+    };
+    if same {
+        return Err("--raw and --event-log name the same file".to_string());
     }
+    Ok(())
 }
 
 fn location(path: &Path) -> Option<PathBuf> {

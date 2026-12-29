@@ -1,5 +1,6 @@
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -48,12 +49,8 @@ pub fn read(sessions: &Path, main: &str) -> Option<SubagentUsage> {
 }
 
 fn read_session(session: &Path, remaining: &mut u64) -> Option<SubagentUsage> {
-    let path = session.join(PLAIN_LOG);
-    if !is_file(&path) {
-        return None;
-    }
-    *remaining = remaining.checked_sub(std::fs::metadata(&path).ok()?.len())?;
-    let mut log = BufReader::new(File::open(&path).ok()?);
+    let log = open_regular_file(&session.join(PLAIN_LOG))?;
+    let mut log = BufReader::new(log.take(*remaining));
     let header: Value = serde_json::from_slice(&next_line(&mut log)?).ok()?;
     if header["version"] != LOG_VERSION || header["origin"] != SUBAGENT_ORIGIN {
         return None;
@@ -96,6 +93,10 @@ fn read_session(session: &Path, remaining: &mut u64) -> Option<SubagentUsage> {
             _ => {}
         }
     }
+    *remaining = log.get_ref().limit();
+    if *remaining == 0 {
+        return None;
+    }
     if !own_history {
         calls.clear();
     }
@@ -103,6 +104,15 @@ fn read_session(session: &Path, remaining: &mut u64) -> Option<SubagentUsage> {
         calls,
         unfinished: open_turn || cut_short || !own_history,
     })
+}
+
+fn open_regular_file(path: &Path) -> Option<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
 }
 
 fn next_line(log: &mut impl BufRead) -> Option<Vec<u8>> {
@@ -260,6 +270,20 @@ mod tests {
     }
 
     #[test]
+    fn the_total_size_limit_is_shared_by_all_logs() {
+        let root = tempfile::tempdir().unwrap();
+        let lines = [vec![header(4, "subagent", false)], turn(&[call(1)])].concat();
+        let session = write(root.path(), "s", &lines);
+        let size = std::fs::metadata(session.join(PLAIN_LOG)).unwrap().len();
+        let mut remaining = 2 * size + 1;
+        assert!(read_session(&session, &mut remaining).is_some());
+        assert_eq!(remaining, size + 1);
+        assert!(read_session(&session, &mut remaining).is_some());
+        assert_eq!(read_session(&session, &mut remaining), None);
+        assert_eq!(read_session(&session, &mut size.clone()), None);
+    }
+
+    #[test]
     fn oversized_logs_give_no_usage() {
         let subagent = header(4, "subagent", false);
         for size in [MAX_LINE_BYTES + 1024, 100 * 1024 * MAX_LINE_BYTES] {
@@ -293,7 +317,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_and_a_compressed_log_give_no_usage() {
+    fn a_link_a_pipe_and_a_compressed_log_give_no_usage() {
         let root = tempfile::tempdir().unwrap();
         let good = [header(4, "subagent", false), call(1)];
         let dir = write(root.path(), "s", &good);
@@ -303,6 +327,10 @@ mod tests {
         std::fs::write(&outside, &text).unwrap();
         std::fs::remove_file(&log).unwrap();
         std::os::unix::fs::symlink(&outside, &log).unwrap();
+        assert_eq!(read(root.path(), MAIN), None);
+        std::fs::remove_file(&log).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&log).status();
+        assert!(made.unwrap().success());
         assert_eq!(read(root.path(), MAIN), None);
         std::fs::remove_file(&log).unwrap();
         std::fs::write(dir.join(format!("{PLAIN_LOG}.zstd")), "").unwrap();
