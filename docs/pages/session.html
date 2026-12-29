@@ -30,7 +30,7 @@
     <tr><th>文件</th><th>主要类型与函数</th><th>本页对应的章节</th></tr>
   </thead>
   <tbody>
-    <tr><td><code>src/session.rs</code></td><td><code>Session</code>（<code>assemble</code>、<code>runtime_dir</code>）、<code>home_placeholder</code>、<code>CODEX_AUTH_VARIABLE</code>、<code>PI_AUTH_VARIABLE</code>、<code>SessionInputs</code>（<code>read</code>、<code>assemble</code>）、<code>find_executable</code>、<code>is_executable</code></td><td>环境变量、<code>--env</code>、env 文件格式、PATH</td></tr>
+    <tr><td><code>src/session.rs</code></td><td><code>Session</code>（<code>assemble</code>、<code>runtime_dir</code>、<code>find_runtime</code>）、<code>home_placeholder</code>、<code>CODEX_AUTH_VARIABLE</code>、<code>PI_AUTH_VARIABLE</code>、<code>SessionInputs</code>（<code>read</code>、<code>assemble</code>）、<code>find_executable</code>、<code>is_executable</code></td><td>环境变量、<code>--env</code>、env 文件格式、PATH</td></tr>
     <tr><td><code>src/run/mod.rs</code></td><td><code>create_tempdir</code></td><td>会话临时目录</td></tr>
     <tr><td><code>src/run/execute.rs</code></td><td><code>execute</code>、<code>temp_environment</code></td><td>会话临时目录、进程、信号与超时</td></tr>
     <tr><td><code>src/runtime/pi.rs</code>、<code>src/runtime/codex.rs</code>、<code>src/sandbox/mod.rs</code></td><td><code>pi.rs</code> 的 <code>user_state_dir</code>、<code>STATE_HOME_SUBDIR</code>、<code>LOGIN_FILE</code>；<code>sandbox/mod.rs</code> 的 <code>PiState</code>；<code>codex.rs</code> 的 <code>user_home</code>、<code>HOME_SUBDIR</code>、<code>LOGIN_FILE</code>、<code>login_file</code>、<code>check_login</code>、<code>create_home</code></td><td>pi 的状态目录与 codex、dsh 的私有配置目录、多个运行同时进行</td></tr>
@@ -85,9 +85,20 @@ GREETING='hello world'</code></pre>
 <h3>只显示变量名</h3>
 <p><code>start</code> 事件的 <code>env</code> 字段是 <code>--env-file</code> 与 <code>--env</code> 设置过的变量名，按首次出现顺序去重，不含 <code>AGENTRUN_</code> 变量。<code>--debug</code> 与 <code>--dry-run</code> 另外写出被删除的变量名、被设置的变量名、读到的 <code>AGENTRUN_</code> 变量名与会话 PATH。任何输出都不写变量的值，PATH 除外。</p>
 
-<h2>PATH</h2>
+<h2 id="path">PATH</h2>
 <p>会话的 PATH 是 <code>--path</code> 给出的目录（转为绝对路径，按给出的顺序）加上组装后的 PATH。运行时（<code>claude</code>、<code>codex</code>、<code>pi</code>、<code>dsh</code>）、<code>bwrap</code> 与 <code>socat</code> 都在这个 PATH 里查找，用找到的绝对路径启动，不解析符号链接。</p>
 <p>这样运行时在调用方的终端里能启动，在会话里也能启动。运行时可能是一个 sh 脚本，里面再调用 node 或其他程序，工具无法事先知道它会用到哪些命令。</p>
+<p>PATH 里找不到运行时的时候，<code>find_runtime</code> 再按下面的顺序找。理由：从桌面应用或定时任务启动时 PATH 往往很短，不含这些常见的安装目录。</p>
+<ol>
+  <li><code>$HOME/.local/bin</code></li>
+  <li><code>/opt/homebrew/bin</code></li>
+  <li><code>/usr/local/bin</code></li>
+  <li>只用于 macOS 上的 codex：<code>/Applications/ChatGPT.app/<wbr>Contents/Resources/<wbr>codex-cli/CodexCLI.app/<wbr>Contents/MacOS/codex</code>，它是 ChatGPT 桌面应用自带的 codex（<code>codex.rs</code> 的 <code>MACOS_APP_EXECUTABLE</code>）</li>
+</ol>
+<ul>
+  <li>这样找到的文件以 <code>#!</code> 开头时，把前三个目录加在会话 PATH 的末尾；是原生程序时不改 PATH。理由：npm 安装的运行时是 node 脚本，用绝对路径启动后仍要在 PATH 里找 <code>node</code>。命令继承运行时的环境，所以 agent 执行的命令也会看到这些目录。</li>
+  <li>跳过工作目录之内的目录，例如工作目录就是 <code>$HOME</code> 时跳过 <code>$HOME/.local/bin</code>。理由：agent 能写工作目录，它放进去的同名程序会在下一次运行时于沙箱之外启动。</li>
+</ul>
 <p>PATH 不限制 agent 能执行哪些程序，agent 可以用绝对路径执行任何程序。限制 agent 的是沙箱的写范围与网络限制。</p>
 
 <h2 id="tmpdir">会话临时目录</h2>

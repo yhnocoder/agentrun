@@ -57,7 +57,7 @@ agentrun 1.1.1</div>
     <tr><td>dsh（DeepSeek Harness，npm 包 <code>@deepseek-ai/dsh</code>）</td><td><code>agentrun dsh</code></td><td>&gt;= 0.2.1-rc.2</td></tr>
   </tbody>
 </table>
-<p>agentrun 在 PATH 里查找运行时，并沿用你已有的登录。用 pi 时，在 pi 的设置里选好默认模型，或者每次用 <code>--model 服务商/模型</code> 指定。</p>
+<p>agentrun 在 PATH 里查找运行时，找不到时再查找 <code>~/.local/bin</code> 等<a href="session.html#path">常见的安装目录</a>，并沿用你已有的登录。用 pi 时，在 pi 的设置里选好默认模型，或者每次用 <code>--model 服务商/模型</code> 指定。</p>
 <p>dsh 的 npm 默认标签还是更早的 0.2.0-rc.2，安装时写明版本。装好后的 <code>node_modules</code> 约 860 MB，比其他运行时大得多。dsh 用 DeepSeek 的 API key 登录：把它导出为环境变量 <code>DEEPSEEK_API_KEY</code>。agentrun 不读 <code>~/.dsh/.env</code>，写在那里的 key 不起作用。</p>
 <pre><code class="language-bash">npm install -g @deepseek-ai/dsh@0.2.1-rc.2
 export DEEPSEEK_API_KEY=...</code></pre>
