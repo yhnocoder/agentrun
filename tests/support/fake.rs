@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use agentrun::cli::{RunArgs, Runtime};
 use agentrun::network::proxy_environment;
-use agentrun::output::{Record, SubagentStatus, TokenCounts, Usage};
+use agentrun::output::{Record, Scope, SubagentStatus, SubagentUse, TokenCounts, Usage};
 use agentrun::runtime::{Adapter, Failure, Invocation, Launch, PrivateDir};
 use agentrun::sandbox;
 use agentrun::transcript::Transcript;
@@ -155,6 +155,10 @@ impl Adapter for FakeAdapter {
 
     fn after_exit(&mut self) -> Vec<Record> {
         Vec::new()
+    }
+
+    fn coverage(&self) -> (Scope, SubagentUse) {
+        (Scope::All, SubagentUse::None)
     }
 
     fn failure(&self, exit_code: Option<i32>) -> Option<Failure> {

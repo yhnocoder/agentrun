@@ -51,6 +51,16 @@ impl TokenCounts {
         items
     }
 
+    pub fn since(&self, earlier: &TokenCounts) -> Option<TokenCounts> {
+        Some(TokenCounts {
+            input_tokens: since(self.input_tokens, earlier.input_tokens)?,
+            output_tokens: since(self.output_tokens, earlier.output_tokens)?,
+            cache_read_tokens: since(self.cache_read_tokens, earlier.cache_read_tokens)?,
+            cache_write_tokens: since(self.cache_write_tokens, earlier.cache_write_tokens)?,
+            cost_usd: since(self.cost_usd, earlier.cost_usd)?,
+        })
+    }
+
     pub fn add(&mut self, other: &TokenCounts) {
         self.input_tokens = add(self.input_tokens, other.input_tokens);
         self.output_tokens = add(self.output_tokens, other.output_tokens);
@@ -71,6 +81,18 @@ pub fn tokens(count: u64) -> String {
         format!("{:.1}k", count as f64 / 1000.0)
     } else {
         format!("{:.1}M", count as f64 / 1_000_000.0)
+    }
+}
+
+fn since<T: Copy + Default + PartialOrd + std::ops::Sub<Output = T>>(
+    total: Option<T>,
+    earlier: Option<T>,
+) -> Option<Option<T>> {
+    let earlier = earlier.unwrap_or_default();
+    match total {
+        None => Some(None),
+        Some(total) if total >= earlier => Some(Some(total - earlier)),
+        Some(_) => None,
     }
 }
 
@@ -103,6 +125,70 @@ impl Usage {
                 .add(counts);
         }
         usage
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    All,
+    MainOnly,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentUse {
+    Observed,
+    None,
+    Unknown,
+}
+
+impl SubagentUse {
+    pub fn seen(observed: bool) -> SubagentUse {
+        if observed {
+            SubagentUse::Observed
+        } else {
+            SubagentUse::None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Coverage {
+    pub tokens: Option<Scope>,
+    pub cost: Option<Scope>,
+    pub subagents: SubagentUse,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct RunUsage {
+    #[serde(flatten)]
+    pub totals: TokenCounts,
+    pub coverage: Option<Coverage>,
+    pub by_model: BTreeMap<String, TokenCounts>,
+}
+
+impl RunUsage {
+    pub fn new(usage: Usage, scope: Scope, subagents: SubagentUse) -> RunUsage {
+        let Usage { totals, by_model } = usage;
+        let has_tokens = [
+            totals.input_tokens,
+            totals.output_tokens,
+            totals.cache_read_tokens,
+            totals.cache_write_tokens,
+        ]
+        .iter()
+        .any(Option::is_some);
+        RunUsage {
+            totals,
+            coverage: Some(Coverage {
+                tokens: has_tokens.then_some(scope),
+                cost: totals.cost_usd.map(|_| scope),
+                subagents,
+            }),
+            by_model,
+        }
     }
 }
 
@@ -192,6 +278,43 @@ mod tests {
         assert_eq!(usage.totals, counts(Some(11), None, Some(5), None));
         assert_eq!(usage.by_model["m1"], counts(Some(10), None, Some(5), None));
         assert_eq!(usage.by_model["unknown"], counts(Some(1), None, None, None));
+    }
+
+    #[test]
+    fn since_subtracts_the_earlier_total_unless_it_is_larger() {
+        let earlier = counts(Some(2), None, Some(5), Some(1));
+        assert_eq!(
+            counts(Some(6), Some(3), Some(5), None).since(&earlier),
+            Some(counts(Some(4), Some(3), Some(0), None))
+        );
+        assert_eq!(
+            counts(Some(1), Some(3), Some(5), None).since(&earlier),
+            None
+        );
+    }
+
+    #[test]
+    fn coverage_is_null_for_what_the_runtime_did_not_report() {
+        let coverage = |totals| {
+            let usage = Usage {
+                totals,
+                by_model: BTreeMap::new(),
+            };
+            let usage = RunUsage::new(usage, Scope::MainOnly, SubagentUse::Observed);
+            serde_json::to_string(&usage.coverage).unwrap()
+        };
+        assert_eq!(
+            coverage(TokenCounts::default()),
+            r#"{"tokens":null,"cost":null,"subagents":"observed"}"#
+        );
+        assert_eq!(
+            coverage(TokenCounts {
+                output_tokens: Some(0),
+                cost_usd: Some(0.0),
+                ..TokenCounts::default()
+            }),
+            r#"{"tokens":"main_only","cost":"main_only","subagents":"observed"}"#
+        );
     }
 
     #[test]

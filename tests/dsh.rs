@@ -210,8 +210,8 @@ fn fake_dsh_run_without_sandbox() {
             json!({"schema": 1, "type": "text", "parent": null, "text": "hi there"}),
             json!({"schema": 1, "type": "usage", "parent": null, "model": "deepseek-v4-pro", "input_tokens": 5, "output_tokens": 6,
                 "cache_read_tokens": 7, "cache_write_tokens": 0, "cost_usd": null, "context_tokens": 12}),
-            json!({"schema": 1, "type": "end", "status": "finished", "exit_code": 0, "detail": "",
-                "usage": {"input_tokens": 6, "output_tokens": 8, "cache_read_tokens": 10, "cache_write_tokens": 4, "cost_usd": null,
+            json!({"schema": 1, "type": "end", "status": "finished", "exit_code": 0, "detail": "", "delivery": null,
+                "usage": {"input_tokens": 6, "output_tokens": 8, "cache_read_tokens": 10, "cache_write_tokens": 4, "cost_usd": null, "coverage": {"tokens": "all", "cost": null, "subagents": "none"},
                     "by_model": {"deepseek-v4-pro": {"input_tokens": 6, "output_tokens": 8, "cache_read_tokens": 10, "cache_write_tokens": 4, "cost_usd": null}}},
                 "result": "hi there, in full", "session_id": null}),
         ]

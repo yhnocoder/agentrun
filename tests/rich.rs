@@ -186,6 +186,7 @@ impl Session {
             signal: None,
             timeout: None,
             limit: None,
+            delivery: None,
         };
         let aggregator = std::mem::replace(&mut self.aggregator, Aggregator::new(false));
         let (events, _) = conclude(

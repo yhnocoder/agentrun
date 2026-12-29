@@ -218,8 +218,8 @@ fn fake_codex_run_without_sandbox() {
             json!({"schema": 1, "type": "text", "parent": null, "text": "done"}),
             json!({"schema": 1, "type": "usage", "parent": null, "model": "gpt-5.3-codex", "input_tokens": 60, "output_tokens": 7,
                 "cache_read_tokens": 40, "cache_write_tokens": 2, "cost_usd": null, "context_tokens": 102}),
-            json!({"schema": 1, "type": "end", "status": "finished", "exit_code": 0, "detail": "",
-                "usage": {"input_tokens": 60, "output_tokens": 7, "cache_read_tokens": 40, "cache_write_tokens": 2, "cost_usd": null,
+            json!({"schema": 1, "type": "end", "status": "finished", "exit_code": 0, "detail": "", "delivery": null,
+                "usage": {"input_tokens": 60, "output_tokens": 7, "cache_read_tokens": 40, "cache_write_tokens": 2, "cost_usd": null, "coverage": {"tokens": "all", "cost": null, "subagents": "none"},
                     "by_model": {"gpt-5.3-codex": {"input_tokens": 60, "output_tokens": 7, "cache_read_tokens": 40, "cache_write_tokens": 2, "cost_usd": null}}},
                 "result": "done", "session_id": null}),
         ]
@@ -645,11 +645,13 @@ else
   file="$CODEX_HOME/sessions/2026/10/19/rollout-2026-10-19T03-04-46-$id.jsonl"
 fi
 printf '%s\n' "$prompt" >> "$file"
+total=$(wc -l < "$file" | tr -d ' ')
+echo "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":$total,\"output_tokens\":$total}}}}" >> "$file"
 cat <<LINES
 {"type":"thread.started","thread_id":"$id"}
 {"type":"turn.started"}
 {"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"ok"}}
-{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}
+{"type":"turn.completed","usage":{"input_tokens":$total,"output_tokens":$total}}
 LINES
 "#;
 
@@ -672,7 +674,13 @@ fn session_dir_saves_the_rollout_and_resume_continues_it() {
     let id = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
     assert_eq!(support::events(&first).pop().unwrap()["session_id"], id);
     let file = sessions.join(format!("codex/rollout-2026-10-19T03-04-46-{id}.jsonl"));
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "first\n");
+    let prompts = || {
+        let saved = std::fs::read_to_string(&file).unwrap();
+        let mut lines: Vec<String> = saved.lines().map(str::to_string).collect();
+        lines.retain(|line| !line.starts_with('{'));
+        lines
+    };
+    assert_eq!(prompts(), ["first"]);
 
     let second = run(
         &env,
@@ -695,7 +703,8 @@ fn session_dir_saves_the_rollout_and_resume_continues_it() {
         [json!("resume"), json!(id), json!("-")]
     );
     assert_eq!(events.last().unwrap()["session_id"], id);
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "first\nsecond\n");
+    assert_eq!(events.last().unwrap()["usage"]["input_tokens"], 2);
+    assert_eq!(prompts(), ["first", "second"]);
     assert_eq!(
         std::fs::read_dir(sessions.join("codex")).unwrap().count(),
         1

@@ -12,9 +12,9 @@ use super::{
 };
 use crate::cli::{NetworkMode, RunArgs, Runtime};
 use crate::image::write_copies;
-use crate::json::{first_line, optional_string, string};
+use crate::json::{first_line, last_in_file, optional_string, string};
 use crate::network::{HostRule, proxy_environment};
-use crate::output::{Record, SandboxKind, TokenCounts};
+use crate::output::{Record, SandboxKind, Scope, SubagentUse, TokenCounts};
 use crate::sandbox::{BWRAP_PREFIX, Hidden, hidden, start_failure};
 use crate::session::{CODEX_AUTH_VARIABLE, Session, home_placeholder};
 use crate::transcript::{Transcript, copy_into, find_file_within};
@@ -80,6 +80,8 @@ const NO_SUBAGENTS_ARGS: [&str; 6] = [
     "--disable",
     "multi_agent_v2",
 ];
+const SAVED_TOTAL: &str = "token_count";
+const SUBAGENT_ITEM: &str = "collab_tool_call";
 const IMAGE_LIST_SEPARATOR: char = ',';
 const NO_TURN_DETAIL: &str = "codex produced no turn.completed";
 
@@ -96,6 +98,9 @@ pub struct Codex {
     saving: bool,
     session_id: Option<String>,
     started_items: HashSet<String>,
+    no_subagents: bool,
+    used_subagents: bool,
+    earlier: TokenCounts,
 }
 
 impl Codex {
@@ -104,6 +109,7 @@ impl Codex {
     }
 
     fn item_started(&mut self, item: &Value) -> Vec<Record> {
+        self.used_subagents |= item["type"] == SUBAGENT_ITEM;
         let Some(start) = self.tool_start(item) else {
             return Vec::new();
         };
@@ -220,10 +226,22 @@ impl Adapter for Codex {
         check_login(&invocation.session, &login)?;
         self.cwd = invocation.cwd.clone();
         self.model = invocation.args.model.clone();
+        self.no_subagents = invocation.args.no_subagents;
         self.sandboxed = invocation.sandbox.runs();
         let home = home_path(&invocation.tempdir);
         self.home = home.clone();
         self.saving = invocation.args.session_dir.is_some();
+        self.earlier = invocation
+            .resume
+            .as_ref()
+            .and_then(|saved| {
+                last_in_file(&saved.file, SAVED_TOTAL, |line| {
+                    let total = &line["payload"]["info"]["total_token_usage"];
+                    (line["payload"]["type"] == SAVED_TOTAL && total.is_object())
+                        .then(|| counts(total))
+                })
+            })
+            .unwrap_or_default();
         self.session_id = invocation.resume.as_ref().map(|saved| saved.id.clone());
         let network = invocation.args.network;
         let mut argv = vec![executable.to_string_lossy().into_owned()];
@@ -351,10 +369,11 @@ impl Adapter for Codex {
             Some("item.completed") => self.item_completed(&line["item"]),
             Some("turn.completed") => {
                 self.turn_completed = true;
+                let total = counts(&line["usage"]);
                 vec![Record::Usage {
                     parent: None,
                     model: self.model.clone(),
-                    counts: counts(&line["usage"]),
+                    counts: total.since(&self.earlier).unwrap_or(total),
                 }]
             }
             Some("turn.failed") => {
@@ -371,6 +390,16 @@ impl Adapter for Codex {
 
     fn after_exit(&mut self) -> Vec<Record> {
         Vec::new()
+    }
+
+    fn coverage(&self) -> (Scope, SubagentUse) {
+        if self.no_subagents {
+            (Scope::All, SubagentUse::None)
+        } else if self.used_subagents {
+            (Scope::Unknown, SubagentUse::Observed)
+        } else {
+            (Scope::Unknown, SubagentUse::Unknown)
+        }
     }
 
     fn failure(&self, exit_code: Option<i32>) -> Option<Failure> {
@@ -558,13 +587,14 @@ fn item_error(item: &Value) -> Option<bool> {
 }
 
 fn counts(usage: &Value) -> TokenCounts {
-    let field = |name: &str| usage[name].as_u64().unwrap_or(0);
+    let field = |name: &str| usage[name].as_u64();
     let cached = field("cached_input_tokens");
     TokenCounts {
-        input_tokens: Some(field("input_tokens").saturating_sub(cached)),
-        output_tokens: Some(field("output_tokens")),
-        cache_read_tokens: Some(cached),
-        cache_write_tokens: Some(field("cache_write_input_tokens")),
+        input_tokens: field("input_tokens")
+            .map(|input| input.saturating_sub(cached.unwrap_or_default())),
+        output_tokens: field("output_tokens"),
+        cache_read_tokens: cached,
+        cache_write_tokens: field("cache_write_input_tokens"),
         cost_usd: None,
     }
 }
@@ -1453,13 +1483,26 @@ mod tests {
                 model: None,
                 counts: TokenCounts {
                     input_tokens: Some(0),
-                    output_tokens: Some(0),
+                    output_tokens: None,
                     cache_read_tokens: Some(9),
-                    cache_write_tokens: Some(0),
+                    cache_write_tokens: None,
                     cost_usd: None,
                 },
             }]
         );
+    }
+
+    #[test]
+    fn coverage_depends_on_the_option_and_the_subagent_items() {
+        let mut codex = Codex::new();
+        assert_eq!(codex.coverage(), (Scope::Unknown, SubagentUse::Unknown));
+        translate(
+            &mut codex,
+            json!({"type":"item.started","item":{"id":"i","type":"collab_tool_call","tool":"wait"}}),
+        );
+        assert_eq!(codex.coverage(), (Scope::Unknown, SubagentUse::Observed));
+        codex.no_subagents = true;
+        assert_eq!(codex.coverage(), (Scope::All, SubagentUse::None));
     }
 
     #[test]

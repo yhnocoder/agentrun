@@ -1,3 +1,7 @@
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+
 use serde_json::Value;
 
 pub fn string(value: &Value) -> String {
@@ -23,6 +27,15 @@ pub fn joined_text(content: &Value) -> String {
             .join("\n"),
         _ => String::new(),
     }
+}
+
+pub fn last_in_file<T>(path: &Path, marker: &str, read: impl Fn(&Value) -> Option<T>) -> Option<T> {
+    BufReader::new(File::open(path).ok()?)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter(|line| String::from_utf8_lossy(line).contains(marker))
+        .filter_map(|line| read(&serde_json::from_slice(&line).ok()?))
+        .last()
 }
 
 #[cfg(test)]

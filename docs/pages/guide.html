@@ -191,11 +191,45 @@ jq -c 'select(.type == "subagent_end" and .status == "failed")' run.jsonl</code>
 <span class="prompt">$</span> jq -r 'select(.type == "tool" and .error) | .summary' run.jsonl
 Bash: ls missing.txt</div>
 <p>被拒绝的调用的 <code>error</code> 为 false，只由第一条命令查出。运行时没有报告调用结果时 <code>error</code> 为 null，第二条命令不会查出这样的调用。字段的完整说明见<a href="events.html">事件与输出</a>。</p>
+<p>agent 说自己完成了，不代表文件已经写好。需要确认时用<a href="#expect">检查 agent 有没有写出文件</a>。</p>
+
+<h2 id="expect">检查 agent 有没有写出文件</h2>
+<p>任务的结果是几个文件时，用 <code>--expect</code> 列出它们。运行结束后 agentrun 检查每个文件是否在工作目录里、内容是否为空，有一个不合格时这次运行算失败，退出码为 1：</p>
+<div class="term"><span class="prompt">$</span> agentrun claude-code --model sonnet --timeout 120 --format text \
+    --expect '{"files":["notes/summary.md","notes/risks.md"]}' \
+    --prompt "把一句关于河流的介绍写进 notes/summary.md，然后结束，不要写其他文件"
+<span class="dim">[main]</span> prompt 把一句关于河流的介绍写进 notes/summary.md，然后结束，不要写其他文件
+<span class="dim">[main]</span> tool Bash: ls -la . notes 2&gt;&amp;1; test -f notes/summary.md &amp;&amp; cat notes/summary.md (error)
+<span class="dim">[main]</span> tool Write: notes/summary.md
+<span class="dim">[main]</span> text 已将一句关于河流的介绍写入 `notes/summary.md`，没有写其他文件。
+<span class="dim">[check]</span> 1/2 files ready  missing: notes/risks.md
+<span class="dim">[end]</span> failed 5.8s  in 44.1k  out 0.3k  cached 86%  $0.0306  delivery incomplete</div>
+<p><code>[check]</code> 行写出合格的文件数和每个不合格文件的原因。在程序里从 <code>end</code> 事件读 <code>delivery</code>：</p>
+<div class="term"><span class="prompt">$</span> jq -c 'select(.type == "end") | .delivery' run.jsonl
+{"status":"failed","expected":2,"ready":1,"errors":[{"path":"notes/risks.md","reason":"missing"}],"unchanged":[]}</div>
+<p>使用时注意：</p>
+<ul>
+  <li>路径相对 <code>--cwd</code>，不能是绝对路径，也不能含 <code>..</code>。文件多时把同样的 JSON 写进一个文件，再写 <code>--expect files.json</code>。</li>
+  <li>agent 看不到这份清单，要写哪些文件仍然要在提示词里说明。</li>
+  <li><code>unchanged</code> 列出运行前就有、这次没有改动的文件。它们算合格，如果你要求每次都重新写，把 <code>unchanged</code> 不为空当作失败，或者在运行前删掉旧文件。</li>
+  <li>agentrun 不读文件的内容。运行超时或被中断时，<code>ready</code> 里的文件可能只写了一半，这时先看 <code>status</code>。</li>
+</ul>
+
+<h2 id="usage">记录花费与用量</h2>
 <p>要记录每次运行的花费，从 <code>end</code> 事件读 <code>usage.cost_usd</code>，单位是美元：</p>
 <div class="term"><span class="prompt">$</span> agentrun pi --model deepseek/deepseek-flash --format jsonl --prompt "回复 OK" &gt; run.jsonl
 <span class="prompt">$</span> jq -c 'select(.type == "end") | {status, cost_usd: .usage.cost_usd}' run.jsonl
 {"status":"finished","cost_usd":0.000072288}</div>
-<p>codex 与 dsh 不报告费用，<code>cost_usd</code> 为 null；claude-code 没完成一轮就被中断时也为 null。金额由运行时按单价表计算，用订阅登录时它不是实际扣费。按模型拆分的金额与各运行时的差别见<a href="events.html#cost">费用</a>。</p>
+<p>codex 与 dsh 不报告费用，<code>cost_usd</code> 为 null；claude-code 没完成一轮就被中断时也为 null。金额由运行时按单价表计算，用订阅登录时它不是实际扣费。按模型拆分的金额与各运行时的差别见<a href="events.html#cost">费用</a>。用 <code>--resume</code> 接着上一次运行时，这里只有这一次的用量。</p>
+<p>比较或累加几次运行之前，先看 <code>usage.coverage</code>，它说明数字里有没有算进 subagent：</p>
+<div class="term"><span class="prompt">$</span> jq -c 'select(.type == "end") | .usage | {cost_usd, coverage}' run.jsonl
+{"cost_usd":0.0278451,"coverage":{"tokens":"all","cost":"all","subagents":"none"}}</div>
+<ul>
+  <li><code>all</code>：全部用量都在里面，可以直接比较。</li>
+  <li><code>main_only</code>：只有主 agent 的用量，实际用量更多。dsh 启动 subagent 后是这样。</li>
+  <li><code>unknown</code>：不能确定是否完整。codex 没有给 <code>--no-subagents</code> 时，以及 claude-code 中途被终止时是这样。</li>
+</ul>
+<p>需要可以比较的数字时加 <code>--no-subagents</code>。text 格式的 <code>[end]</code> 行在后两种情况下写 <code>(main only)</code> 或 <code>(coverage unknown)</code>。</p>
 
 <h2 id="parallel">同时运行多个 agent</h2>
 <p>需要几个 agent 同时处理不同的任务时，在后台启动多个 agentrun，每个用自己的 <code>--cwd</code>，输出写到各自的文件，再用 <code>wait</code> 等它们都结束：</p>
@@ -211,7 +245,7 @@ Bash: ls missing.txt</div>
 <span class="dim">[main]</span> tool Write: hello.txt
 <span class="dim">[main]</span> text 已创建 `/tmp/demo/web/hello.txt`,内容为 `web`,末尾带一个换行。
 <span class="dim">[end]</span> finished 6.3s  in 34.1k  out 0.1k  cached 86%  $0.0188</div>
-<p>每个运行有自己的临时目录、网络代理和 <code>network</code> 事件，结束或被中断时只停止自己启动的进程，所以每个日志可以单独按<a href="#ci">上一节</a>的方法判断成败。运行时可以不同，例如一个用 claude-code、一个用 pi。</p>
+<p>每个运行有自己的临时目录、网络代理和 <code>network</code> 事件，结束或被中断时只停止自己启动的进程，所以每个日志可以单独按<a href="#ci">在脚本与 CI 里判断成败</a>的方法判断成败。运行时可以不同，例如一个用 claude-code、一个用 pi。</p>
 <p>同时运行时注意三点：</p>
 <ul>
   <li>给每个 agent 一个单独的 <code>--cwd</code>。几个 agent 用同一个目录时，agentrun 不协调它们的写入，同一个文件被几个 agent 改写时，结果取决于写入的先后。</li>
@@ -229,11 +263,12 @@ Bash: ls missing.txt</div>
     <tr><td><code>--format text</code></td><td>每个事件一行，适合写日志和用 <code>grep</code> 过滤，例如 <code>grep '^\[explore#1\]'</code> 取出一个 subagent 的全部行</td></tr>
     <tr><td><code>--format jsonl</code></td><td>给程序读。输出不是终端时默认就是这种格式。字段见<a href="events.html">事件与输出</a></td></tr>
     <tr><td><code>--raw FILE</code></td><td>同时把运行时的原始输出写进文件，用于和 agentrun 的事件对照</td></tr>
+    <tr><td><code>--event-log FILE</code></td><td>另写一份只有工具名、耗时、用量与结果的日志，见<a href="#event-log">留一份可以分享的日志</a></td></tr>
     <tr><td><code>--dry-run</code></td><td>只做启动前的检查，打印将要执行的命令，不启动运行时</td></tr>
     <tr><td><code>--debug</code></td><td>在标准错误打印实际执行的命令、环境变量与沙箱检查的结果，并保留这次运行的临时目录</td></tr>
   </tbody>
 </table>
-<p>这些输出都只写变量名，不写变量的值，也不写提示词。</p>
+<p><code>--dry-run</code> 与 <code>--debug</code> 只写变量名，不写变量的值，也不写提示词。</p>
 
 <h3 id="running-tool">在你的程序里显示正在执行的工具</h3>
 <p>你的程序读 <code>--format jsonl</code>，想在一次工具调用执行期间显示 agent 正在做什么时，读 <code>tool_start</code> 事件。agentrun 在一次工具调用开始时输出 <code>tool_start</code>，在调用结束时输出同 <code>id</code> 的 <code>tool</code>：</p>
@@ -243,6 +278,21 @@ Bash: ls missing.txt</div>
 2026-10-19T03:02:38.839Z tool bash: sleep 3 &amp;&amp; wc -l hello.txt</div>
 <p>命令开始时就输出了 <code>tool_start</code>，3 秒后命令结束时才输出 <code>tool</code>。收到 <code>tool_start</code> 时，把它的 <code>summary</code> 显示为正在执行的工具；收到同 <code>id</code> 的 <code>tool</code> 时，这次调用结束。主 agent 与 subagent 的调用可以同时进行，用 <code>id</code> 对应开始与结束，用 <code>parent</code> 区分是哪个 agent 的调用。每个 <code>tool_start</code> 之后都会有同 <code>id</code> 的 <code>tool</code>，运行被中断或超时也一样，在 <code>end</code> 之前给出。</p>
 <p>两个事件的字段见<a href="events.html#event-types">事件与输出</a>。</p>
+
+<h3 id="event-log">留一份可以分享的日志</h3>
+<p>你想长期保存每次运行的耗时与用量，或者把日志发给别人，又不想带上提示词、命令、文件路径和 agent 的回答时，用 <code>--event-log</code>。它与 <code>--format</code> 同时生效，标准输出不变：</p>
+<div class="term"><span class="prompt">$</span> agentrun claude-code --model sonnet --timeout 120 --format jsonl --event-log ~/agent-logs/events.log \
+    --prompt "先运行 sleep 2，再往 notes/summary.md 末尾加一句话，然后结束，不要写其他文件" &gt; run.jsonl
+<span class="prompt">$</span> jq -r 'select(.type == "tool") | "\(.duration_ms) \(.name)"' ~/agent-logs/events.log
+2084 Bash
+64 Bash</div>
+<p>每行是一次工具调用的毫秒数与工具名。日志里还有每次模型调用的用量、subagent 的开始与结束，以及最后的状态，字段见<a href="events.html#event-log">事件日志</a>。使用时注意：</p>
+<ul>
+  <li>先创建日志所在的目录，agentrun 不创建它。文件已存在时会被清空，每次运行用不同的文件名。</li>
+  <li>把文件放在工作目录之外，否则 agent 能改写它。</li>
+  <li>工具名、模型名和 subagent 的类型会写进日志。你的 MCP 工具名或自定义 subagent 的名字不能公开时，分享前先检查。</li>
+  <li>agentrun 被强制结束时日志里没有 <code>end</code> 行，之前的行都在。</li>
+</ul>
 
 <h2 id="safety">agent 能做什么、不能做什么</h2>
 <table>

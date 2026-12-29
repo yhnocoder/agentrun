@@ -83,6 +83,7 @@ struct StartedTool {
     parent: Option<String>,
     name: String,
     summary: String,
+    started: Instant,
 }
 
 struct RunningSubagent {
@@ -152,6 +153,7 @@ impl Aggregator {
                         parent: self.known_parent(parent),
                         name,
                         summary: truncate_summary(&summary),
+                        started: Instant::now(),
                     };
                     translated
                         .events
@@ -327,6 +329,7 @@ fn tool_event(tool: StartedTool, denied: bool, error: Option<bool>) -> Event {
         summary: tool.summary,
         denied,
         error: if denied { Some(false) } else { error },
+        duration_ms: tool.started.elapsed().as_millis() as u64,
     }))
 }
 

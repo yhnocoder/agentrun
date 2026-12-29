@@ -1,5 +1,6 @@
 mod aggregate;
 mod event;
+mod log;
 mod rich;
 mod text;
 mod usage;
@@ -12,10 +13,15 @@ pub use aggregate::{Aggregator, Record, Translated};
 pub use event::{Event, SandboxKind, SubagentStatus};
 pub use rich::Rich;
 pub use text::TextFormatter;
-pub use usage::{TokenCounts, Usage};
+pub use usage::{Scope, SubagentUse, TokenCounts, Usage};
 
-pub(crate) use event::{Body, End, EndStatus, Network, NetworkInfo, NetworkReason, Signal, Start};
+pub(crate) use event::{
+    Body, Delivery, DeliveryError, DeliveryProblem, DeliveryStatus, End, EndStatus, Network,
+    NetworkInfo, NetworkReason, Signal, Start,
+};
+pub(crate) use log::log_line;
 pub(crate) use rich::REFRESH_PERIOD;
+pub(crate) use usage::RunUsage;
 
 pub(crate) enum Output {
     Jsonl,

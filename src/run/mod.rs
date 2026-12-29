@@ -1,3 +1,4 @@
+mod delivery;
 mod execute;
 mod signal;
 
@@ -104,6 +105,8 @@ struct Ready {
     adapter: Box<dyn Adapter>,
     executable: PathBuf,
     raw: Option<(PathBuf, File)>,
+    event_log: Option<File>,
+    expected: Option<Vec<String>>,
 }
 
 struct Resources {
@@ -112,6 +115,8 @@ struct Resources {
     launch: Launch,
     plan: Vec<String>,
     raw: Option<(PathBuf, File)>,
+    event_log: Option<File>,
+    expected: Option<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -275,6 +280,8 @@ fn set_up(
         invocation,
         adapter,
         raw,
+        event_log,
+        expected,
         ..
     } = ready;
     Ok(Prepared::Execute(Box::new(Resources {
@@ -283,6 +290,8 @@ fn set_up(
         launch,
         plan,
         raw,
+        event_log,
+        expected,
     })))
 }
 
@@ -328,8 +337,13 @@ fn prepare(
     let prompt = read_prompt(caller, &args)?;
     let images = read_images(&args.image)?;
     let inputs = SessionInputs::read(&args.env, &args.path, &args.env_file, &caller.env)?;
+    let expected = args
+        .expect
+        .as_deref()
+        .map(delivery::read_manifest)
+        .transpose()?;
     let raw = match &args.raw {
-        Some(path) => Some((path.clone(), create_raw(path)?)),
+        Some(path) => Some((path.clone(), create_output("raw file", path)?)),
         None => None,
     };
     let session = inputs.assemble(runtime, &caller.env);
@@ -347,6 +361,12 @@ fn prepare(
     if let Some(dir) = args.session_dir.as_deref().filter(|_| !args.dry_run) {
         transcript::create_store(&transcript::store(dir, runtime))?;
     }
+    let event_log = args
+        .event_log
+        .as_deref()
+        .filter(|_| !args.dry_run)
+        .map(|path| create_output("event log", path))
+        .transpose()?;
     let invocation = Invocation {
         images,
         format,
@@ -361,6 +381,8 @@ fn prepare(
         adapter,
         executable,
         raw,
+        event_log,
+        expected,
     })
 }
 
@@ -425,9 +447,8 @@ fn read_prompt(caller: &mut Caller, args: &RunArgs) -> Result<String, String> {
     Ok(prompt)
 }
 
-fn create_raw(path: &Path) -> Result<File, String> {
-    File::create(path)
-        .map_err(|error| format!("cannot create raw file {}: {error}", path.display()))
+fn create_output(kind: &str, path: &Path) -> Result<File, String> {
+    File::create(path).map_err(|error| format!("cannot create {kind} {}: {error}", path.display()))
 }
 
 fn tempdir_base(caller: &Caller) -> PathBuf {

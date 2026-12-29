@@ -11,7 +11,7 @@ use super::{Adapter, Failure, Invocation, Launch, Version, detail_head, display_
 use crate::cli::{NetworkMode, RunArgs, Runtime};
 use crate::json::{first_line, optional_string, string};
 use crate::network::{proxy_environment, url_host};
-use crate::output::{Record, TokenCounts};
+use crate::output::{Record, Scope, SubagentUse, TokenCounts};
 use crate::sandbox;
 use crate::session::Session;
 use crate::transcript::{Transcript, copy_dir_into};
@@ -59,6 +59,7 @@ const COMPLETED: &str = "completed";
 const ERROR_KIND: &str = "error";
 const NO_IMAGES: &str = "--image is not supported by dsh: its headless mode takes text only";
 const NO_TURN_END_DETAIL: &str = "dsh produced no turn_end";
+const SUBAGENT_TOOLS: [&str; 3] = ["subagent", "subagent_fork", "workflow"];
 const SHELL_TOOLS: [&str; 2] = ["bash", "pwsh"];
 const EXIT_CODE_MARKER: &str = "\n[exit code: ";
 const SIGNAL_MARKER: &str = "\n[killed by signal: ";
@@ -74,6 +75,7 @@ pub struct Dsh {
     turn_end: Option<Value>,
     error: Option<String>,
     shell_calls: HashSet<String>,
+    used_subagents: bool,
 }
 
 impl Dsh {
@@ -225,6 +227,7 @@ impl Adapter for Dsh {
                 let id = string(&line["callId"]);
                 let name = string(&line["tool"]);
                 let summary = self.tool_summary(&name, &line["input"]);
+                self.used_subagents |= SUBAGENT_TOOLS.contains(&name.as_str());
                 if SHELL_TOOLS.contains(&name.as_str()) {
                     self.shell_calls.insert(id.clone());
                 }
@@ -267,6 +270,15 @@ impl Adapter for Dsh {
 
     fn after_exit(&mut self) -> Vec<Record> {
         Vec::new()
+    }
+
+    fn coverage(&self) -> (Scope, SubagentUse) {
+        let scope = if self.used_subagents {
+            Scope::MainOnly
+        } else {
+            Scope::All
+        };
+        (scope, SubagentUse::seen(self.used_subagents))
     }
 
     fn failure(&self, exit_code: Option<i32>) -> Option<Failure> {
@@ -951,6 +963,16 @@ mod tests {
                 text: "done".to_string()
             }]
         );
+    }
+
+    #[test]
+    fn a_subagent_or_workflow_call_limits_the_coverage_to_the_main_session() {
+        for name in ["subagent", "subagent_fork", "workflow"] {
+            let mut adapter = Dsh::new();
+            assert_eq!(adapter.coverage(), (Scope::All, SubagentUse::None));
+            adapter.translate(&json!({"type": "tool_call", "callId": "c", "tool": name}));
+            assert_eq!(adapter.coverage(), (Scope::MainOnly, SubagentUse::Observed));
+        }
     }
 
     #[test]

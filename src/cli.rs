@@ -258,6 +258,20 @@ pub struct RunArgs {
     pub raw: Option<PathBuf>,
     #[arg(
         long,
+        value_name = "JSON|FILE",
+        help_heading = OUTPUT,
+        help = "Files the agent must leave in --cwd, as {\"files\":[\"a.md\"]} or a file with this JSON; a missing or empty one makes the run fail"
+    )]
+    pub expect: Option<OsString>,
+    #[arg(
+        long,
+        value_name = "FILE",
+        help_heading = OUTPUT,
+        help = "Write events without prompts, commands, paths and answers to this file"
+    )]
+    pub event_log: Option<PathBuf>,
+    #[arg(
+        long,
         help_heading = OUTPUT,
         help = "Print diagnostics to standard error and keep the session temporary directory"
     )]

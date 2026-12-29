@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use super::event::{Body, EndStatus, Event, SandboxKind};
-use super::usage::{TokenCounts, cost};
+use super::event::{Body, Delivery, DeliveryProblem, EndStatus, Event, SandboxKind};
+use super::usage::{Scope, TokenCounts, cost};
 use crate::cli::SandboxMode;
 use crate::json::first_line;
 
@@ -132,11 +132,17 @@ impl TextFormatter {
                     }
                     _ => Vec::new(),
                 };
+                lines.extend(end.delivery.as_ref().map(check_line));
                 let mut line = format!("[end] {} {}", end.status.name(), seconds(end.duration_ms));
                 line.push_str(&usage_items(&end.usage.totals));
                 if let Some(usd) = end.usage.totals.cost_usd {
                     line.push_str("  ");
                     line.push_str(&cost(usd));
+                }
+                match end.usage.coverage.and_then(|coverage| coverage.tokens) {
+                    Some(Scope::MainOnly) => line.push_str("  (main only)"),
+                    Some(Scope::Unknown) => line.push_str("  (coverage unknown)"),
+                    Some(Scope::All) | None => {}
                 }
                 if let Some(id) = &end.session_id {
                     line.push_str("  session ");
@@ -232,6 +238,32 @@ fn seconds(duration_ms: u64) -> String {
     format!("{}.{}s", tenths / 10, tenths % 10)
 }
 
+fn check_line(delivery: &Delivery) -> String {
+    let mut line = format!(
+        "[check] {}/{} files ready",
+        delivery.ready, delivery.expected
+    );
+    let mut add = |label: &str, paths: Vec<&str>| {
+        if !paths.is_empty() {
+            line.push_str(&format!("  {label}: {}", single_line(&paths.join(", "))));
+        }
+    };
+    for problem in DeliveryProblem::ALL {
+        let paths = delivery
+            .errors
+            .iter()
+            .filter(|error| error.reason == problem)
+            .map(|error| error.path.as_str())
+            .collect();
+        add(problem.label(), paths);
+    }
+    add(
+        "unchanged",
+        delivery.unchanged.iter().map(String::as_str).collect(),
+    );
+    line
+}
+
 fn usage_items(counts: &TokenCounts) -> String {
     counts
         .summary(true)
@@ -256,7 +288,7 @@ mod tests {
         End, Network, NetworkInfo, NetworkReason, Prompt, Start, SubagentEnd, SubagentStart,
         SubagentStatus, Text, Tool, ToolStart, UsageReport,
     };
-    use crate::output::usage::Usage;
+    use crate::output::{RunUsage, SubagentUse, Usage};
 
     fn event(body: Body) -> Event {
         Event {
@@ -303,9 +335,10 @@ mod tests {
             exit_code: Some(0),
             detail: detail.to_string(),
             duration_ms: 31_250,
-            usage: Usage {
+            delivery: None,
+            usage: RunUsage {
                 totals,
-                by_model: Default::default(),
+                ..RunUsage::default()
             },
             result: None,
             session_id: None,
@@ -380,6 +413,7 @@ mod tests {
                 summary: "Bash: cat ~/.ssh/id_rsa".to_string(),
                 denied: true,
                 error: Some(false),
+                duration_ms: 0,
             }))),
             vec!["[main] tool Bash: cat ~/.ssh/id_rsa (denied)"]
         );
@@ -396,6 +430,7 @@ mod tests {
                     summary: "Bash: cargo test".to_string(),
                     denied: false,
                     error,
+                    duration_ms: 0,
                 }))),
                 vec![line]
             );
@@ -444,6 +479,7 @@ mod tests {
                 summary: "Read: tests/parse.rs".to_string(),
                 denied: false,
                 error: Some(false),
+                duration_ms: 0,
             }))),
             vec!["[general-purpose#2] tool Read: tests/parse.rs"]
         );
@@ -553,6 +589,38 @@ mod tests {
         assert_eq!(
             text.lines(&saved),
             vec!["[end] failed 31.3s  out 3  session 0199-a  boom"]
+        );
+    }
+
+    #[test]
+    fn end_line_names_partial_and_unknown_token_coverage() {
+        let line = |scope| {
+            let mut event = end(
+                EndStatus::Failed,
+                "boom",
+                counts(Some(12000), Some(2000), Some(48000), Some(0)),
+            );
+            if let Body::End(end) = &mut event.body {
+                end.usage = RunUsage::new(
+                    Usage {
+                        totals: end.usage.totals,
+                        ..Usage::default()
+                    },
+                    scope,
+                    SubagentUse::Unknown,
+                );
+            }
+            TextFormatter::new(SandboxMode::On, "").lines(&event)
+        };
+        let usage = "[end] failed 31.3s  in 60.0k  out 2.0k  cached 80%";
+        assert_eq!(line(Scope::All), [format!("{usage}  boom")]);
+        assert_eq!(
+            line(Scope::MainOnly),
+            [format!("{usage}  (main only)  boom")]
+        );
+        assert_eq!(
+            line(Scope::Unknown),
+            [format!("{usage}  (coverage unknown)  boom")]
         );
     }
 

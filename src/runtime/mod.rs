@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::cli::{Format, NetworkMode, RunArgs, Runtime, SandboxMode};
 use crate::image::Image;
 use crate::network::{HostRule, ProxyEndpoint};
-use crate::output::{Record, SandboxKind};
+use crate::output::{Record, SandboxKind, Scope, SubagentUse};
 use crate::sandbox::{PiState, Sandbox, Wrapper};
 use crate::session::Session;
 use crate::transcript::{Saved, Transcript};
@@ -42,6 +42,7 @@ pub trait Adapter {
     fn echoes_prompt(&self) -> bool;
     fn translate(&mut self, line: &Value) -> Vec<Record>;
     fn after_exit(&mut self) -> Vec<Record>;
+    fn coverage(&self) -> (Scope, SubagentUse);
     fn failure(&self, exit_code: Option<i32>) -> Option<Failure>;
     fn transcript(&self) -> Option<Transcript>;
 }
