@@ -22,7 +22,7 @@
 <button type="button" class="copy-page" title="Copy this page as Markdown"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.5a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5"/></svg><span>Copy page</span></button>
 </div>
 <h1>事件与输出</h1>
-<p class="lead">各运行时的输出各不相同，agentrun 把它们转成<mark>同一种带版本号的事件流</mark>，并统一判定成败。本页写事件的字段、subagent 与用量的规则、<code>end.status</code> 的判定，以及 jsonl、text、rich 三种输出格式。各运行时的原始输出怎么映射到这些事件，见<a href="run.html">运行</a>。</p>
+<p class="lead">各运行时的输出各不相同，agentrun 把它们转成<mark>同一种带版本号的事件流</mark>，并统一判定成败。本页写事件的字段、subagent 与用量的规则、<code>end.status</code> 的判定，交付检查、事件日志，以及 jsonl、text、rich 三种输出格式。各运行时的原始输出怎么映射到这些事件，见<a href="run.html">运行</a>。</p>
 
 <h2 id="code">代码位置</h2>
 <table>
@@ -30,8 +30,9 @@
     <tr><th>文件</th><th>主要类型与函数</th><th>本页对应的章节</th></tr>
   </thead>
   <tbody>
-    <tr><td><code>src/output/event.rs</code></td><td><code>Event</code>、<code>Body</code>、<code>Start</code>、<code>SandboxKind</code>、<code>NetworkInfo</code>、<code>Prompt</code>、<code>ToolStart</code>、<code>Tool</code>、<code>Text</code>、<code>UsageReport</code>、<code>SubagentStart</code>、<code>SubagentStatus</code>、<code>SubagentEnd</code>、<code>Network</code>、<code>NetworkReason</code>、<code>End</code>（<code>early</code>）、<code>EndStatus</code>、<code>Signal</code></td><td>统一事件流、end.status</td></tr>
-    <tr><td><code>src/output/usage.rs</code></td><td><code>TokenCounts</code>（<code>context_tokens</code>、<code>total</code>、<code>summary</code>）、<code>Usage</code>（<code>sum</code>）、<code>tokens</code>、<code>cost</code></td><td>用量与费用、text 格式里的用量与费用写法</td></tr>
+    <tr><td><code>src/output/event.rs</code></td><td><code>Event</code>、<code>Body</code>、<code>Start</code>、<code>SandboxKind</code>、<code>NetworkInfo</code>、<code>Prompt</code>、<code>ToolStart</code>、<code>Tool</code>、<code>Text</code>、<code>UsageReport</code>、<code>SubagentStart</code>、<code>SubagentStatus</code>、<code>SubagentEnd</code>、<code>Network</code>、<code>NetworkReason</code>、<code>Delivery</code>（<code>new</code>）、<code>DeliveryStatus</code>、<code>DeliveryProblem</code>（<code>ALL</code>、<code>label</code>）、<code>DeliveryError</code>、<code>End</code>（<code>early</code>）、<code>EndStatus</code>、<code>Signal</code></td><td>统一事件流、end.status、交付检查</td></tr>
+    <tr><td><code>src/output/usage.rs</code></td><td><code>TokenCounts</code>（<code>context_tokens</code>、<code>total</code>、<code>summary</code>、<code>since</code>）、<code>Usage</code>（<code>sum</code>）、<code>RunUsage</code>（<code>new</code>）、<code>Coverage</code>、<code>Scope</code>、<code>SubagentUse</code>（<code>seen</code>）、<code>tokens</code>、<code>cost</code></td><td>用量与费用、用量的覆盖范围、text 格式里的用量与费用写法</td></tr>
+    <tr><td><code>src/output/log.rs</code></td><td><code>log_line</code></td><td>事件日志</td></tr>
     <tr><td><code>src/output/aggregate.rs</code></td><td><code>Aggregator</code>（<code>begin</code>、<code>push</code>、<code>finish</code>、<code>main_calls</code>、<code>tokens</code>）、<code>Record</code>、<code>Translated</code></td><td>tool_start 与 tool 事件的时机、subagent 与 parent、用量合计、未结束调用的补发</td></tr>
     <tr><td><code>src/output/mod.rs</code></td><td><code>Output</code>（<code>select</code>、<code>add_note</code>）、<code>write_end</code></td><td>text 格式、rich 格式</td></tr>
     <tr><td><code>src/output/text.rs</code></td><td><code>TextFormatter</code>（<code>lines</code>、<code>add_note</code>、<code>subagent_label</code>、<code>subagent_model</code>）</td><td>text 格式、<code>[note]</code> 行</td></tr>
@@ -94,6 +95,7 @@ interface ToolEvent extends EventBase {
   summary: string            // 一行，最长 120 个字符，超出时截断并加省略号
   denied: boolean            // 这次调用被运行时的权限机制拒绝
   error: boolean | null      // 这次调用执行出错；被拒绝时为 false，运行时没有报告时为 null
+  duration_ms: number        // 从 tool_start 到 tool 的时间
 }
 
 // agent 输出一段完整的文字时输出
@@ -152,9 +154,18 @@ interface EndEvent extends EventBase {
   exit_code: number | null   // 运行时的退出码，未启动或被信号终止时为 null
   detail: string
   duration_ms: number        // 从 agentrun 开始解析命令行到输出 end
-  usage: Usage
+  delivery: Delivery | null  // 交付检查的结果，没有给 --expect 或启动前被拒绝时为 null
+  usage: RunUsage
   result: string | null      // 主 agent 最后一段文字
   session_id: string | null  // 这次运行保存进 --session-dir 的会话 id，没有保存时为 null
+}
+
+interface Delivery {
+  status: "passed" | "failed"
+  expected: number           // 要求的文件数，重复的路径只算一次
+  ready: number              // 合格的文件数
+  errors: { path: string, reason: "missing" | "empty" | "not_a_file" | "outside" | "unreadable" }[]
+  unchanged: string[]        // 合格，但与启动运行时之前相比没有变化的文件
 }
 
 interface TokenCounts {
@@ -167,6 +178,14 @@ interface TokenCounts {
 
 interface Usage extends TokenCounts {
   by_model: Record&lt;string, TokenCounts&gt;   // 模型未知时键为 "unknown"
+}
+
+interface RunUsage extends Usage {
+  coverage: {
+    tokens: "all" | "main_only" | "unknown" | null   // 四个 token 字段都为 null 时为 null
+    cost: "all" | "main_only" | "unknown" | null     // cost_usd 为 null 时为 null
+    subagents: "observed" | "none" | "unknown"       // 这次运行有没有启动 subagent
+  } | null                                           // 启动前被拒绝时为 null
 }</code></pre>
 <p>下面是一次运行的事件流，为了阅读把每行格式化成了多行，实际输出中每个事件占一行。</p>
 <pre><code class="language-json">{
@@ -234,7 +253,8 @@ interface Usage extends TokenCounts {
   "name": "Grep",
   "summary": "Grep: parse_line",
   "denied": false,
-  "error": false
+  "error": false,
+  "duration_ms": 1240
 }
 {
   "schema": 1,
@@ -291,7 +311,8 @@ interface Usage extends TokenCounts {
   "name": "Bash",
   "summary": "Bash: cargo test",
   "denied": false,
-  "error": false
+  "error": false,
+  "duration_ms": 1240
 }
 {
   "schema": 1,
@@ -308,12 +329,18 @@ interface Usage extends TokenCounts {
   "exit_code": 0,
   "detail": "",
   "duration_ms": 31250,
+  "delivery": null,
   "usage": {
     "input_tokens": 18234,
     "output_tokens": 912,
     "cache_read_tokens": 42000,
     "cache_write_tokens": 5100,
     "cost_usd": 0.0436916,
+    "coverage": {
+      "tokens": "all",
+      "cost": "all",
+      "subagents": "observed"
+    },
     "by_model": {
       "claude-sonnet-5-5": {
         "input_tokens": 15114,
@@ -342,6 +369,7 @@ interface Usage extends TokenCounts {
 <h3>tool 事件在调用结束时输出</h3>
 <p><code>tool</code> 在收到这次调用的结果时输出，因为调用是否被拒绝、是否出错要在调用之后才知道。运行时结束时还没有结果的调用，在 <code>end</code> 之前补发。被拒绝的调用不改变 <code>end.status</code>：运行时会把拒绝结果交还模型，由模型决定下一步，是否算失败由调用方根据 <code>denied</code> 判断。不提供「被拒绝即停止」的选项。</p>
 <p>调用开始时先输出 <code>tool_start</code>，调用方据此显示正在执行的工具。同一次调用的 <code>tool_start</code> 与 <code>tool</code> 的 <code>id</code>、<code>parent</code>、<code>name</code>、<code>summary</code> 相同，<code>parent</code> 在调用开始时按已经启动的 subagent 确定，结束时沿用。每个 <code>tool_start</code> 之后都有一个同 <code>id</code> 的 <code>tool</code>，包括在 <code>end</code> 之前补发的。运行时只在调用结束时才报告这次调用的，<code>tool_start</code> 与 <code>tool</code> 一起输出。</p>
+<p><code>duration_ms</code> 是 agentrun 收到调用开始与收到调用结果之间的时间，由 <code>Aggregator</code> 用单调时钟计算，不取运行时自己报告的耗时，所以四个运行时含义相同。它包含运行时等待和调度这次调用的时间。运行时只在调用结束时才报告的调用为 0 或接近 0；在 <code>end</code> 之前补发的调用算到补发时为止。dsh 的 subagent 工具启动后台会话后立即返回，它的 <code>duration_ms</code> 不是 subagent 的运行时间。</p>
 <p><code>denied</code> 只表示运行时权限机制的拒绝，例如 claude-code 的 auto 模式分类器拒绝一条命令。被沙箱拦下的命令表现为命令出错，<code>denied</code> 为 false，<code>error</code> 为 true。pi 没有权限机制，dsh 在 agentrun 下关闭了它自己的审批（见<a href="run.html#dsh">dsh 一节</a>），两者的 <code>denied</code> 恒为 false。</p>
 <p><code>error</code> 表示这次调用执行了但出错，例如命令的退出码不为 0、要读的文件不存在。取值来自运行时自己的报告，每个运行时用哪个字段见<a href="run.html">运行</a>页各运行时的输出映射。被拒绝的调用没有执行，<code>error</code> 为 false。理由：claude-code 拒绝一次调用时，交还模型的结果也标为出错，只看 <code>error</code> 会把拒绝算成执行出错。运行时没有报告时 <code>error</code> 为 null，在 <code>end</code> 之前补发的 <code>tool</code> 也为 null。出错的调用同样不改变 <code>end.status</code>，理由与被拒绝的调用相同。</p>
 
@@ -357,10 +385,25 @@ interface Usage extends TokenCounts {
   <li>claude-code 与 pi 每次模型调用都报告用量与模型，每次调用输出一个 <code>usage</code> 事件。codex 每轮结束时报告一次，每轮一个 <code>usage</code> 事件。dsh 每一步（一次模型调用及其工具调用）结束时报告一次，每步一个 <code>usage</code> 事件。</li>
   <li><code>input_tokens</code> 不含缓存命中的部分，四个运行时含义一致；<code>context_tokens</code> 是 <code>input_tokens</code>、<code>cache_read_tokens</code>、<code>cache_write_tokens</code> 之和。</li>
   <li>运行时没报告的字段为 null。codex 与 dsh 的事件里没有模型名，<code>model</code> 为 <code>--model</code> 的值，没给时为 null。</li>
+  <li>用 <code>--resume</code> 继续会话时，<code>usage</code> 与 <code>end.usage</code> 都只算这次运行。claude-code 与 codex 继续会话后报告的是整个会话的累计值，适配器从保存的会话记录里读出上次结束时的累计值再减去；记录里没有这个值、两边给出的字段不同，或者减出负数时，原样使用运行时报告的值，并把 <a href="#coverage">coverage</a> 标为 <code>unknown</code>。做法见<a href="run.html#claude-code">claude-code</a> 与 <a href="run.html#codex">codex</a> 两节。</li>
   <li>运行时自己生成、没有调用模型的消息（claude-code 里 model 为 <code>&lt;synthetic&gt;</code> 的错误文字）不输出 <code>usage</code>。</li>
 </ul>
-<p><code>end.usage</code> 取运行时自己报告的整次运行总量；运行时没有总量时（pi、codex、dsh）取全部 <code>usage</code> 事件的合计。claude-code 的总量里有它内部的一笔 haiku 调用（auto 模式的分类器），这笔调用没有对应的 <code>usage</code> 事件，所以 <code>end.usage</code> 可能大于 <code>usage</code> 事件之和。理由：与实际计费一致。<code>subagent_end.usage</code> 是 parent 链上属于这个 subagent 的 <code>usage</code> 事件之和，只用于展示，已经包含在 <code>end.usage</code> 里。</p>
-<p><code>end.usage</code> 的字段为 <code>input_tokens</code>、<code>output_tokens</code>、<code>cache_read_tokens</code>、<code>cache_write_tokens</code>、<code>cost_usd</code>，另有 <code>by_model</code> 按模型给出同样的五个字段，模型未知时键为 <code>unknown</code>。合计只加非 null 的值，所有来源都没报告的字段为 null；一次运行没有任何用量时五个总量为 null，<code>by_model</code> 为 <code>{}</code>。</p>
+<p><code>end.usage</code> 取运行时自己报告的整次运行总量；运行时没有总量时（pi、codex、dsh）取全部 <code>usage</code> 事件的合计，dsh 另加从会话记录里读到的 subagent 用量。claude-code 的总量里有它内部的一笔 haiku 调用（auto 模式的分类器），这笔调用没有对应的 <code>usage</code> 事件，所以 <code>end.usage</code> 可能大于 <code>usage</code> 事件之和。理由：与实际计费一致。claude-code 在最后一个 result 之后又开始了模型调用、随后被终止时，<code>end.usage</code> 是这个 result 的总量加上后来这些调用的用量。<code>subagent_end.usage</code> 是 parent 链上属于这个 subagent 的 <code>usage</code> 事件之和，只用于展示，已经包含在 <code>end.usage</code> 里。</p>
+<p><code>end.usage</code> 除下面写的 <code>coverage</code> 外，字段为 <code>input_tokens</code>、<code>output_tokens</code>、<code>cache_read_tokens</code>、<code>cache_write_tokens</code>、<code>cost_usd</code>，另有 <code>by_model</code> 按模型给出同样的五个字段，模型未知时键为 <code>unknown</code>。合计只加非 null 的值，所有来源都没报告的字段为 null；一次运行没有任何用量时五个总量为 null，<code>by_model</code> 为 <code>{}</code>。</p>
+<h3 id="coverage">用量的覆盖范围</h3>
+<p><code>end.usage.coverage</code> 说明总量里算进了哪些模型调用。<code>all</code> 是包括 subagent 在内的全部调用，<code>main_only</code> 是只有主 agent 的调用，<code>unknown</code> 是 agentrun 无法确定。调用方比较或累加两次运行的用量之前，先看这一项。每个适配器用 <code>Adapter::coverage</code> 在运行时退出后给出范围：</p>
+<table>
+  <thead>
+    <tr><th>运行时</th><th><code>tokens</code> 与 <code>cost</code></th><th><code>subagents</code></th></tr>
+  </thead>
+  <tbody>
+    <tr><td>claude-code</td><td>最后一个 result 带 <code>modelUsage</code> 且之后没有新的模型调用时为 <code>all</code>；没有 result，result 之后又有模型调用开始或 subagent 的调用还在继续，或者 <code>--resume</code> 时减不出这次运行的用量时为 <code>unknown</code></td><td>输出过 <code>subagent_start</code> 时为 <code>observed</code>，否则为 <code>none</code></td></tr>
+    <tr><td>pi</td><td><code>all</code></td><td><code>none</code>，pi 没有 subagent</td></tr>
+    <tr><td>codex</td><td>给出 <code>--no-subagents</code> 时为 <code>all</code>，但 <code>--resume</code> 时减不出这次运行的用量时为 <code>unknown</code>；没有给出时为 <code>unknown</code>。理由：没有依据说明 <code>turn.completed</code> 的用量是否含 subagent</td><td>给出 <code>--no-subagents</code> 时为 <code>none</code>；出现过 <code>collab_tool_call</code> 时为 <code>observed</code>；其余为 <code>unknown</code></td></tr>
+    <tr><td>dsh</td><td>调用过 <code>subagent</code>、<code>subagent_fork</code> 或 <code>workflow</code> 时，从 dsh 的会话记录补上 subagent 的用量，补全时为 <code>all</code>，有 subagent 被中途终止时为 <code>unknown</code>，记录读不出时为 <code>main_only</code>；没有调用过时为 <code>all</code>。做法见<a href="run.html#dsh">dsh 一节</a></td><td>调用过这三个工具时为 <code>observed</code>，否则为 <code>none</code></td></tr>
+  </tbody>
+</table>
+<p>数值为 null 时对应的范围也为 null，例如 codex 与 dsh 的 <code>cost</code> 总为 null。<code>subagent_end.usage</code> 没有 <code>coverage</code>。</p>
 <h3 id="cost">费用</h3>
 <p><code>cost_usd</code> 是运行时自己报告的费用，单位美元，agentrun 不按单价计算。各运行时报告的范围不同：</p>
 <table>
@@ -376,6 +419,7 @@ interface Usage extends TokenCounts {
 </table>
 <ul>
   <li>claude-code 在输出第一个 result 之前结束时（例如第一轮还没完成就被中断或超时），<code>end.usage</code> 取 <code>usage</code> 事件的合计，<code>cost_usd</code> 为 null。<code>modelUsage</code> 为空时 <code>cost_usd</code> 也为 null，与 token 字段一致，即使 <code>total_cost_usd</code> 为 0。</li>
+  <li>claude-code 在最后一个 result 之后又开始了模型调用、随后被终止时（例如后台 subagent 还在运行时超时），<code>end.usage</code> 的总量与 <code>by_model</code> 的 <code>cost_usd</code> 都为 null。理由：后来这些调用没有费用，result 里的金额不是这次运行的总额。</li>
   <li>claude-code 与 pi 都按自己的单价表计算。claude-code 用订阅登录时同样给出按单价表计算的金额（<code>modelUsage</code> 的 <code>costBasis</code> 为 <code>list</code>），与订阅的实际扣费无关。</li>
   <li>合计是浮点数相加，jsonl 输出原始值，不做舍入。</li>
 </ul>
@@ -391,7 +435,7 @@ interface Usage extends TokenCounts {
     <tr><td><code>interrupted</code></td><td>agentrun 收到 SIGINT 或 SIGTERM，以第一个信号为准</td><td>130 或 143</td></tr>
     <tr><td><code>timeout</code></td><td>超过 <code>--timeout</code></td><td>3</td></tr>
     <tr><td><code>limit</code></td><td>超过 <code>--max-turns</code> 或 <code>--max-tokens</code>（由 agentrun 自己计数），且运行时没有满足 <code>finished</code> 的条件，见<a href="run.html#limits">轮数与 token 上限</a></td><td>4</td></tr>
-    <tr><td><code>failed</code></td><td>运行时的失败条件成立，见<a href="run.html">运行</a>。各运行时共有的条件：退出码非 0；正常退出却没有输出结果事件；运行中发现沙箱启动失败</td><td>1</td></tr>
+    <tr><td><code>failed</code></td><td>运行时的失败条件成立，见<a href="run.html">运行</a>。各运行时共有的条件：退出码非 0；正常退出却没有输出结果事件；运行中发现沙箱启动失败；其余条件都满足 <code>finished</code>，但<a href="#delivery">交付检查</a>没有通过，这时 <code>detail</code> 为 <code>delivery incomplete</code></td><td>1</td></tr>
     <tr><td><code>finished</code></td><td>以上都不成立</td><td>0</td></tr>
   </tbody>
 </table>
@@ -400,6 +444,37 @@ interface Usage extends TokenCounts {
   <li><code>result</code>：主 agent 最后一段文字，没有时为 null。调用方只需要答案时读这一项。</li>
   <li><code>interrupted</code>、<code>timeout</code> 与 <code>limit</code> 时，<code>result</code> 与 <code>usage</code> 照常取已经收到的内容。</li>
   <li><code>session_id</code>：给出 <code>--session-dir</code> 且运行时留下了会话记录时，是保存进去的会话 id，可以传给下一次运行的 <code>--resume</code>；其余为 null。<code>failed</code>、<code>interrupted</code>、<code>timeout</code> 与 <code>limit</code> 的运行只要留下了记录也照样保存，见<a href="run.html#sessions">保存与继续会话</a>。</li>
+</ul>
+
+<h2 id="delivery">交付检查</h2>
+<p>给出 <code>--expect</code> 时，agentrun 在运行时退出并清理完它的进程之后检查清单里的每个文件，结果写进 <code>end.delivery</code>。清单的格式与启动前的检查见<a href="run.html#expect">交付清单</a>。检查在 <code>src/run/delivery.rs</code>，规则如下：</p>
+<ul>
+  <li>路径相对 <code>--cwd</code>，跟随符号链接。真实路径仍在工作目录之内、是普通文件、大小不为 0、能打开时合格。只检查这些，不检查文件的内容。</li>
+  <li>不合格的原因：<code>missing</code> 是不存在；<code>empty</code> 是大小为 0；<code>not_a_file</code> 是目录或其他类型；<code>outside</code> 是符号链接指向工作目录之外；<code>unreadable</code> 是没有权限或打不开。</li>
+  <li><code>unchanged</code> 列出合格、并且与启动运行时之前是同一个文件的路径，按设备号、inode、大小与修改时间比较。它不影响 <code>status</code>。理由：agent 可能确认已有的文件不需要改，agentrun 无法判断这是否正确，由调用方决定。</li>
+  <li>有一个文件不合格时 <code>status</code> 为 <code>failed</code>。它只把本来为 <code>finished</code> 的运行改为 <code>failed</code>（退出码 1），<code>exit_code</code> 仍是运行时的退出码。运行时自己失败、超时、到达上限或被中断时照样检查并给出 <code>delivery</code>，<code>end.status</code> 与 <code>detail</code> 不变。理由：调用方要同时知道运行为什么没有完成，以及留下了哪些文件。</li>
+</ul>
+
+<h2 id="event-log">事件日志</h2>
+<p>给出 <code>--event-log FILE</code> 时，agentrun 除标准输出外，把每个事件的一部分字段写成 JSON 写进这个文件，每行一个。它与 <code>--format</code> 无关。字段名与值和统一事件流相同，每行都有 <code>schema</code>、<code>type</code>、<code>time</code>，另有：</p>
+<table>
+  <thead>
+    <tr><th>事件</th><th>写入的字段</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>start</code></td><td><code>runtime</code>、<code>model</code></td></tr>
+    <tr><td><code>tool_start</code></td><td><code>id</code>、<code>parent</code>、<code>name</code></td></tr>
+    <tr><td><code>tool</code></td><td><code>id</code>、<code>parent</code>、<code>name</code>、<code>duration_ms</code>、<code>denied</code>、<code>error</code></td></tr>
+    <tr><td><code>subagent_start</code></td><td><code>id</code>、<code>parent</code>、<code>number</code>、<code>kind</code>、<code>model</code></td></tr>
+    <tr><td><code>subagent_end</code>、<code>usage</code></td><td>全部字段</td></tr>
+    <tr><td><code>end</code></td><td><code>status</code>、<code>exit_code</code>、<code>duration_ms</code>、<code>delivery</code>（只有 <code>status</code>、<code>expected</code>、<code>ready</code>）、<code>usage</code></td></tr>
+    <tr><td><code>prompt</code>、<code>text</code>、<code>network</code></td><td>不写这个事件</td></tr>
+  </tbody>
+</table>
+<ul>
+  <li>提示词、模型的文字、命令、路径、主机、subagent 的描述与 <code>detail</code> 都不写进日志。<code>log.rs</code> 用单独的 <code>Logged</code> 类型列出要写的字段，不从完整事件里删除字段。工具名、<code>kind</code> 与 subagent 的 <code>model</code> 照原样写入，它们由模型在调用工具时填写。理由：以后给事件增加字段时，新字段默认不进日志。</li>
+  <li>每个事件产生时立即写入，不经过缓冲，所以 agentrun 被 SIGKILL 时，之前的行都已经在文件里，只是没有 <code>end</code>。</li>
+  <li>写入失败时（例如磁盘满），标准错误输出一行 <code>agentrun: cannot write the event log: 原因. The log stops here</code>，之后不再写，运行的结果与退出码不变。</li>
 </ul>
 
 <h2>text 格式</h2>
@@ -413,10 +488,11 @@ interface Usage extends TokenCounts {
   <li><code>subagent_end</code>：由结束的 subagent 自己的标签开头，写 <code>agent 状态 耗时s 模型</code>，后接用量。</li>
   <li><code>network</code>：放行的连接不显示；被拒绝的显示一行 <code>[main] net denied 主机:端口 (原因)</code>。代理不知道连接来自哪个 subagent，标签一律是 <code>[main]</code>。</li>
   <li><code>usage</code>：不单独显示，计入 <code>end</code> 行。</li>
-  <li><code>end</code>：<code>[end] 状态 耗时s</code>，后接用量、费用、<code>session 会话id</code>（<code>session_id</code> 不为 null 时）与 <code>detail</code>；费用写成 <code>$</code> 加四位小数，例如 <code>$0.0437</code>，<code>end.usage.cost_usd</code> 为 null 时省去；<code>rejected</code> 时只写 <code>[end] rejected detail</code>。<code>end.result</code> 有非空白的内容，并且去掉空白行后多于 3 行，或者与主 agent 最后一段文字不同（逐行比较，忽略空白行与行尾空白）时，<code>end</code> 行之前先输出一行 <code>[result]</code>，再原样输出 <code>result</code>（只去掉开头与末尾的换行），理由：最终回答在 <code>text</code> 行里被截断时，调用方在终端里也要能读到完整答案；dsh 的 <code>result</code> 取自 <code>final</code>，可能与最后一段文字不同，在达到上限而停止时也可能没有对应的文字。其余情况下 <code>text</code> 行已经完整显示了最终回答，不再重复。<code>detail</code> 末尾的换行去掉，其余每个换行（<code>\r\n</code>、<code>\n</code> 或 <code>\r</code>）替换成一个空格，所以 <code>end</code> 也只占一行；jsonl 的 <code>detail</code> 字段保留原样。</li>
+  <li>交付检查：给出 <code>--expect</code> 时，在 <code>[end]</code> 之前输出一行 <code>[check] N/M files ready</code>，N 是合格的文件数，M 是要求的文件数；后面依次用 <code>missing: </code>、<code>empty: </code>、<code>not a file: </code>、<code>outside: </code>、<code>unreadable: </code>、<code>unchanged: </code> 列出对应的路径，路径之间用逗号加空格，没有路径的一项省去。</li>
+  <li><code>end</code>：<code>[end] 状态 耗时s</code>，后接用量、费用、<code>session 会话id</code>（<code>session_id</code> 不为 null 时）与 <code>detail</code>；费用写成 <code>$</code> 加四位小数，例如 <code>$0.0437</code>，<code>end.usage.cost_usd</code> 为 null 时省去；<code>coverage.tokens</code> 为 <code>main_only</code> 时在费用之后写 <code>(main only)</code>，为 <code>unknown</code> 时写 <code>(coverage unknown)</code>；<code>rejected</code> 时只写 <code>[end] rejected detail</code>。<code>end.result</code> 有非空白的内容，并且去掉空白行后多于 3 行，或者与主 agent 最后一段文字不同（逐行比较，忽略空白行与行尾空白）时，<code>end</code> 行之前先输出一行 <code>[result]</code>，再原样输出 <code>result</code>（只去掉开头与末尾的换行），理由：最终回答在 <code>text</code> 行里被截断时，调用方在终端里也要能读到完整答案；dsh 的 <code>result</code> 取自 <code>final</code>，可能与最后一段文字不同，在达到上限而停止时也可能没有对应的文字。其余情况下 <code>text</code> 行已经完整显示了最终回答，不再重复。<code>detail</code> 末尾的换行去掉，其余每个换行（<code>\r\n</code>、<code>\n</code> 或 <code>\r</code>）替换成一个空格，所以 <code>end</code> 也只占一行；jsonl 的 <code>detail</code> 字段保留原样。</li>
   <li>用量写成 <code>in X  out Y  cached N%</code>，各项之间、以及与前面的内容之间用两个空格。X 是 <code>input_tokens</code>、<code>cache_read_tokens</code> 与 <code>cache_write_tokens</code> 之和，缺失的项不计，三项都缺失时省去 <code>in</code>；Y 是 <code>output_tokens</code>，缺失时省去；N 是 <code>cache_read_tokens</code> 占 X 的百分比，四舍五入到整数，<code>cache_read_tokens</code> 缺失或 X 为 0 时省去。理由：运行时报告的 <code>input_tokens</code> 只是没有命中缓存的部分，单独显示会让输入看起来接近零。</li>
   <li>token 数字：小于 100 写原值；小于 1,000,000 写成以千为单位、一位小数加 <code>k</code>（912 写成 <code>0.9k</code>）；更大的写成以百万为单位、一位小数加 <code>M</code>。rich 格式的面板用同样的写法。jsonl 仍输出原始数字。</li>
-  <li>沙箱没有运行时，第一行是 <code>[note]</code> 提示，见<a href="isolation.html#sandbox">沙箱与网络</a>。沙箱运行、<code>--session-dir</code> 在工作目录之内时，第一行是 <code>[note] --session-dir DIR is inside the working directory. The agent can change the saved sessions</code>，见<a href="run.html#sessions">保存与继续会话</a>。<code>[note]</code> 行在 <code>start</code> 事件的位置输出，jsonl 格式没有对应的事件。</li>
+  <li>沙箱没有运行时，第一行是 <code>[note]</code> 提示，见<a href="isolation.html#sandbox">沙箱与网络</a>。沙箱运行、<code>--session-dir</code> 在工作目录之内时，第一行是 <code>[note] --session-dir DIR is inside the working directory. The agent can change the saved sessions</code>，见<a href="run.html#sessions">保存与继续会话</a>；<code>--event-log</code> 的文件在工作目录之内时同样有一行，末尾是 <code>The agent can change the event log</code>。<code>[note]</code> 行在 <code>start</code> 事件的位置输出，jsonl 格式没有对应的事件。</li>
 </ul>
 <p>一个 agent 显示的模型取它最近一次 <code>usage</code> 的 <code>model</code>；还没有 <code>usage</code> 时取 <code>subagent_start</code> 的 <code>model</code>，主 agent 取 <code>start</code> 的 <code>model</code>；都没有时不显示。</p>
 <div class="term"><span class="prompt">$</span> agentrun claude-code --format text --prompt "给 parse 模块补测试并修复失败"

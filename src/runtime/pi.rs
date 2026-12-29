@@ -9,7 +9,7 @@ use crate::cli::{NetworkMode, RunArgs, Runtime};
 use crate::image::write_copies;
 use crate::json::{first_line, joined_text, optional_string, string};
 use crate::network::proxy_environment;
-use crate::output::{Record, TokenCounts};
+use crate::output::{Record, Scope, SubagentUse, TokenCounts};
 use crate::sandbox::{self, PiState};
 use crate::session::Session;
 use crate::transcript::{Transcript, copy_into, create_store, find_file};
@@ -303,6 +303,10 @@ impl Adapter for Pi {
 
     fn after_exit(&mut self) -> Vec<Record> {
         Vec::new()
+    }
+
+    fn coverage(&self) -> (Scope, SubagentUse) {
+        (Scope::All, SubagentUse::None)
     }
 
     fn failure(&self, exit_code: Option<i32>) -> Option<Failure> {

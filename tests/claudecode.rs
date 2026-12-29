@@ -169,8 +169,8 @@ fn fake_claude_run_without_sandbox() {
             json!({"schema": 1, "type": "text", "parent": null, "text": "hi there"}),
             json!({"schema": 1, "type": "usage", "parent": null, "model": "claude-sonnet-5-5", "input_tokens": 5, "output_tokens": 6,
                 "cache_read_tokens": 7, "cache_write_tokens": 8, "cost_usd": null, "context_tokens": 20}),
-            json!({"schema": 1, "type": "end", "status": "finished", "exit_code": 0, "detail": "",
-                "usage": {"input_tokens": 6, "output_tokens": 8, "cache_read_tokens": 10, "cache_write_tokens": 12, "cost_usd": 0.0125,
+            json!({"schema": 1, "type": "end", "status": "finished", "exit_code": 0, "detail": "", "delivery": null,
+                "usage": {"input_tokens": 6, "output_tokens": 8, "cache_read_tokens": 10, "cache_write_tokens": 12, "cost_usd": 0.0125, "coverage": {"tokens": "all", "cost": "all", "subagents": "none"},
                     "by_model": {"claude-sonnet-5-5": {"input_tokens": 6, "output_tokens": 8, "cache_read_tokens": 10, "cache_write_tokens": 12, "cost_usd": 0.0125}}},
                 "result": "hi there", "session_id": null}),
         ]

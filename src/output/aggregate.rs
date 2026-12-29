@@ -49,6 +49,10 @@ pub enum Record {
         model: Option<String>,
         counts: TokenCounts,
     },
+    EventlessUsage {
+        model: Option<String>,
+        counts: TokenCounts,
+    },
     RunUsage(Usage),
     Result {
         text: String,
@@ -83,6 +87,7 @@ struct StartedTool {
     parent: Option<String>,
     name: String,
     summary: String,
+    started: Instant,
 }
 
 struct RunningSubagent {
@@ -152,6 +157,7 @@ impl Aggregator {
                         parent: self.known_parent(parent),
                         name,
                         summary: truncate_summary(&summary),
+                        started: Instant::now(),
                     };
                     translated
                         .events
@@ -241,6 +247,11 @@ impl Aggregator {
                             context_tokens: counts.context_tokens(),
                         })));
                 }
+                Record::EventlessUsage { model, counts } => self.usages.push(UsageEntry {
+                    parent: None,
+                    model,
+                    counts,
+                }),
                 Record::RunUsage(usage) => self.run_usage = Some(usage),
                 Record::Result { text } => self.result = Some(text),
                 Record::Debug(line) => translated.debug.push(line),
@@ -327,6 +338,7 @@ fn tool_event(tool: StartedTool, denied: bool, error: Option<bool>) -> Event {
         summary: tool.summary,
         denied,
         error: if denied { Some(false) } else { error },
+        duration_ms: tool.started.elapsed().as_millis() as u64,
     }))
 }
 

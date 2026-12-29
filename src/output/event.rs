@@ -4,7 +4,7 @@ use serde::{Serialize, Serializer};
 use time::OffsetDateTime;
 use time::macros::format_description;
 
-use super::usage::{TokenCounts, Usage};
+use super::usage::{RunUsage, TokenCounts, Usage};
 use crate::cli::{NetworkMode, Runtime};
 
 const SCHEMA: u8 = 1;
@@ -24,24 +24,28 @@ impl Event {
     }
 
     pub fn to_json(&self) -> String {
+        self.line(&self.body)
+    }
+
+    pub fn line(&self, body: &impl Serialize) -> String {
         serde_json::to_string(&Envelope {
             schema: SCHEMA,
             kind: self.body.kind(),
             time: &self.time,
-            body: &self.body,
+            body,
         })
         .expect("events serialize")
     }
 }
 
 #[derive(Serialize)]
-struct Envelope<'a> {
+struct Envelope<'a, B> {
     schema: u8,
     #[serde(rename = "type")]
     kind: &'static str,
     time: &'a str,
     #[serde(flatten)]
-    body: &'a Body,
+    body: &'a B,
 }
 
 fn format_time(time: SystemTime) -> String {
@@ -145,6 +149,7 @@ pub struct Tool {
     pub summary: String,
     pub denied: bool,
     pub error: Option<bool>,
+    pub duration_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -285,13 +290,82 @@ impl Serialize for EndStatus {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryStatus {
+    Passed,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryProblem {
+    Missing,
+    Empty,
+    NotAFile,
+    Outside,
+    Unreadable,
+}
+
+impl DeliveryProblem {
+    pub const ALL: [DeliveryProblem; 5] = [
+        DeliveryProblem::Missing,
+        DeliveryProblem::Empty,
+        DeliveryProblem::NotAFile,
+        DeliveryProblem::Outside,
+        DeliveryProblem::Unreadable,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DeliveryProblem::Missing => "missing",
+            DeliveryProblem::Empty => "empty",
+            DeliveryProblem::NotAFile => "not a file",
+            DeliveryProblem::Outside => "outside",
+            DeliveryProblem::Unreadable => "unreadable",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DeliveryError {
+    pub path: String,
+    pub reason: DeliveryProblem,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Delivery {
+    pub status: DeliveryStatus,
+    pub expected: usize,
+    pub ready: usize,
+    pub errors: Vec<DeliveryError>,
+    pub unchanged: Vec<String>,
+}
+
+impl Delivery {
+    pub fn new(expected: usize, errors: Vec<DeliveryError>, unchanged: Vec<String>) -> Delivery {
+        Delivery {
+            status: if errors.is_empty() {
+                DeliveryStatus::Passed
+            } else {
+                DeliveryStatus::Failed
+            },
+            expected,
+            ready: expected - errors.len(),
+            errors,
+            unchanged,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct End {
     pub status: EndStatus,
     pub exit_code: Option<i32>,
     pub detail: String,
     pub duration_ms: u64,
-    pub usage: Usage,
+    pub delivery: Option<Delivery>,
+    pub usage: RunUsage,
     pub result: Option<String>,
     pub session_id: Option<String>,
 }
@@ -303,7 +377,8 @@ impl End {
             exit_code: None,
             detail,
             duration_ms: started.elapsed().as_millis() as u64,
-            usage: Usage::default(),
+            delivery: None,
+            usage: RunUsage::default(),
             result: None,
             session_id: None,
         }
@@ -329,7 +404,7 @@ mod tests {
         assert_eq!(end.status, EndStatus::Rejected);
         assert_eq!(end.exit_code, None);
         assert_eq!(end.detail, "bad");
-        assert_eq!(end.usage, Usage::default());
+        assert_eq!(end.usage, RunUsage::default());
         assert_eq!(end.result, None);
         assert_eq!(end.session_id, None);
     }
@@ -402,10 +477,11 @@ mod tests {
             summary: "Bash: ls".to_string(),
             denied: false,
             error: Some(true),
+            duration_ms: 7,
         }));
         assert_eq!(
             event.to_json(),
-            r#"{"schema":1,"type":"tool","time":"2026-10-04T13:00:00.000Z","id":"t1","parent":null,"name":"Bash","summary":"Bash: ls","denied":false,"error":true}"#
+            r#"{"schema":1,"type":"tool","time":"2026-10-04T13:00:00.000Z","id":"t1","parent":null,"name":"Bash","summary":"Bash: ls","denied":false,"error":true,"duration_ms":7}"#
         );
     }
 
@@ -506,13 +582,14 @@ mod tests {
             exit_code: None,
             detail: "bad".to_string(),
             duration_ms: 3,
-            usage: Usage::default(),
+            delivery: None,
+            usage: RunUsage::default(),
             result: None,
             session_id: Some("0199-a".to_string()),
         }));
         assert_eq!(
             event.to_json(),
-            r#"{"schema":1,"type":"end","time":"2026-10-04T13:00:00.000Z","status":"rejected","exit_code":null,"detail":"bad","duration_ms":3,"usage":{"input_tokens":null,"output_tokens":null,"cache_read_tokens":null,"cache_write_tokens":null,"cost_usd":null,"by_model":{}},"result":null,"session_id":"0199-a"}"#
+            r#"{"schema":1,"type":"end","time":"2026-10-04T13:00:00.000Z","status":"rejected","exit_code":null,"detail":"bad","duration_ms":3,"delivery":null,"usage":{"input_tokens":null,"output_tokens":null,"cache_read_tokens":null,"cache_write_tokens":null,"cost_usd":null,"coverage":null,"by_model":{}},"result":null,"session_id":"0199-a"}"#
         );
     }
 }

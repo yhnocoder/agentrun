@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use super::dsh_usage::{self, has_plain_log};
 use super::{Adapter, Failure, Invocation, Launch, Version, detail_head, display_path};
 use crate::cli::{NetworkMode, RunArgs, Runtime};
 use crate::json::{first_line, optional_string, string};
 use crate::network::{proxy_environment, url_host};
-use crate::output::{Record, TokenCounts};
+use crate::output::{Record, Scope, SubagentUse, TokenCounts};
 use crate::sandbox;
 use crate::session::Session;
 use crate::transcript::{Transcript, copy_dir_into};
@@ -54,11 +55,13 @@ const SUBAGENT_ENTRIES: [&str; 5] = [
 ];
 const MODEL_ENTRY: &str = "agent-default-model";
 const MODEL_PROVIDER: &str = "deepseek-official";
+const PERSISTENCE_ENTRY: &str = "session-persistence-jsonl";
 const EFFORT_ENTRY: &str = "llm-deepseek";
 const COMPLETED: &str = "completed";
 const ERROR_KIND: &str = "error";
 const NO_IMAGES: &str = "--image is not supported by dsh: its headless mode takes text only";
 const NO_TURN_END_DETAIL: &str = "dsh produced no turn_end";
+const SUBAGENT_TOOLS: [&str; 3] = ["subagent", "subagent_fork", "workflow"];
 const SHELL_TOOLS: [&str; 2] = ["bash", "pwsh"];
 const EXIT_CODE_MARKER: &str = "\n[exit code: ";
 const SIGNAL_MARKER: &str = "\n[killed by signal: ";
@@ -74,6 +77,8 @@ pub struct Dsh {
     turn_end: Option<Value>,
     error: Option<String>,
     shell_calls: HashSet<String>,
+    used_subagents: bool,
+    subagent_usage: Option<Scope>,
 }
 
 impl Dsh {
@@ -156,7 +161,12 @@ impl Adapter for Dsh {
         if !dry_run {
             create_private_dir(&home)?;
             create_private_dir(&agents)?;
-            write_patch(&patch, &invocation.args)?;
+            let compressed = invocation
+                .resume
+                .as_ref()
+                .is_some_and(|saved| !has_plain_log(&saved.file));
+            let plain_sessions = (!compressed).then(|| home.join(SESSIONS_SUBDIR));
+            write_patch(&patch, &invocation.args, plain_sessions.as_deref())?;
             if let Some(saved) = &invocation.resume {
                 let project = home
                     .join(SESSIONS_SUBDIR)
@@ -225,6 +235,7 @@ impl Adapter for Dsh {
                 let id = string(&line["callId"]);
                 let name = string(&line["tool"]);
                 let summary = self.tool_summary(&name, &line["input"]);
+                self.used_subagents |= SUBAGENT_TOOLS.contains(&name.as_str());
                 if SHELL_TOOLS.contains(&name.as_str()) {
                     self.shell_calls.insert(id.clone());
                 }
@@ -266,7 +277,32 @@ impl Adapter for Dsh {
     }
 
     fn after_exit(&mut self) -> Vec<Record> {
-        Vec::new()
+        if !self.used_subagents {
+            return Vec::new();
+        }
+        let main = self.session_id.as_deref().unwrap_or_default();
+        let Some(usage) = dsh_usage::read(&self.home.join(SESSIONS_SUBDIR), main) else {
+            return Vec::new();
+        };
+        self.subagent_usage = Some(if usage.unfinished {
+            Scope::Unknown
+        } else {
+            Scope::All
+        });
+        usage
+            .calls
+            .into_iter()
+            .map(|(model, counts)| Record::EventlessUsage { model, counts })
+            .collect()
+    }
+
+    fn coverage(&self) -> (Scope, SubagentUse) {
+        let scope = if self.used_subagents {
+            self.subagent_usage.unwrap_or(Scope::MainOnly)
+        } else {
+            Scope::All
+        };
+        (scope, SubagentUse::seen(self.used_subagents))
     }
 
     fn failure(&self, exit_code: Option<i32>) -> Option<Failure> {
@@ -400,7 +436,7 @@ fn error_text(error: &Value) -> String {
     }
 }
 
-fn patch_entries(args: &RunArgs) -> Value {
+fn patch_entries(args: &RunArgs, plain_sessions: Option<&Path>) -> Value {
     let mut entries: Vec<Value> = DISABLED_ENTRIES
         .iter()
         .chain(if args.no_subagents {
@@ -410,6 +446,12 @@ fn patch_entries(args: &RunArgs) -> Value {
         })
         .map(|id| json!({"id": id, "disabled": true}))
         .collect();
+    if let Some(root) = plain_sessions {
+        entries.push(json!({
+            "id": PERSISTENCE_ENTRY,
+            "config": {"root": root, "compression": "none"}
+        }));
+    }
     if let Some(model) = &args.model {
         entries.push(json!({
             "id": MODEL_ENTRY,
@@ -422,8 +464,9 @@ fn patch_entries(args: &RunArgs) -> Value {
     Value::Array(entries)
 }
 
-fn write_patch(path: &Path, args: &RunArgs) -> Result<(), String> {
-    let mut text = serde_json::to_string_pretty(&patch_entries(args)).unwrap_or_default();
+fn write_patch(path: &Path, args: &RunArgs, plain_sessions: Option<&Path>) -> Result<(), String> {
+    let mut text =
+        serde_json::to_string_pretty(&patch_entries(args, plain_sessions)).unwrap_or_default();
     text.push('\n');
     OpenOptions::new()
         .write(true)
@@ -472,7 +515,7 @@ fn project_key(cwd: &str) -> String {
     format!("--{body}--")
 }
 
-fn counts(usage: &Value) -> TokenCounts {
+pub(super) fn counts(usage: &Value) -> TokenCounts {
     TokenCounts {
         input_tokens: usage["inputTokens"].as_u64(),
         output_tokens: usage["outputTokens"].as_u64(),
@@ -623,7 +666,30 @@ mod tests {
             assert_eq!(mode(dir), 0o700);
         }
         assert_eq!(mode(&patch_path), 0o600);
+        let mut expected = disabled(&DISABLED_ENTRIES);
+        expected.push(plain_sessions(&setup));
+        assert_eq!(patch(&setup), Value::Array(expected));
+    }
+
+    fn plain_sessions(setup: &Setup) -> Value {
+        json!({"id": "session-persistence-jsonl", "config": {
+            "root": setup.tempdir().join("dsh-home/sessions"),
+            "compression": "none"
+        }})
+    }
+
+    #[test]
+    fn a_resumed_session_keeps_the_encoding_it_was_saved_with() {
+        let setup = Setup::new();
+        resumed(&setup, &[]);
         assert_eq!(patch(&setup), Value::Array(disabled(&DISABLED_ENTRIES)));
+        let setup = Setup::new();
+        std::fs::write(saved_dir(&setup).join("session.v4.jsonl"), "").unwrap();
+        resumed(&setup, &[]);
+        assert_eq!(
+            patch(&setup).as_array().unwrap().last(),
+            Some(&plain_sessions(&setup))
+        );
     }
 
     #[test]
@@ -644,6 +710,7 @@ mod tests {
         assert_eq!(launch.argv[5..], strings(&["--verbose", "-"]));
         let mut expected = disabled(&DISABLED_ENTRIES);
         expected.extend(disabled(&SUBAGENT_ENTRIES));
+        expected.push(plain_sessions(&setup));
         expected.push(json!({"id": "agent-default-model", "config": {"provider": "deepseek-official", "model": "deepseek-v4-pro"}}));
         expected.push(json!({"id": "llm-deepseek", "config": {"reasoningEffort": "max \"x\""}}));
         assert_eq!(patch(&setup), Value::Array(expected));
@@ -951,6 +1018,16 @@ mod tests {
                 text: "done".to_string()
             }]
         );
+    }
+
+    #[test]
+    fn a_subagent_or_workflow_call_limits_the_coverage_to_the_main_session() {
+        for name in ["subagent", "subagent_fork", "workflow"] {
+            let mut adapter = Dsh::new();
+            assert_eq!(adapter.coverage(), (Scope::All, SubagentUse::None));
+            adapter.translate(&json!({"type": "tool_call", "callId": "c", "tool": name}));
+            assert_eq!(adapter.coverage(), (Scope::MainOnly, SubagentUse::Observed));
+        }
     }
 
     #[test]

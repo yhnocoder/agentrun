@@ -67,8 +67,8 @@ fn normal_run_without_echo_outputs_prompt_after_start() {
             json!({"schema": 1, "type": "usage", "parent": null, "model": null, "input_tokens": 3, "output_tokens": 4,
                 "cache_read_tokens": null, "cache_write_tokens": null, "cost_usd": null, "context_tokens": null}),
             json!({"schema": 1, "type": "text", "parent": null, "text": "all done"}),
-            json!({"schema": 1, "type": "end", "status": "finished", "exit_code": 0, "detail": "",
-                "usage": {"input_tokens": 13, "output_tokens": 6, "cache_read_tokens": 5, "cache_write_tokens": 1, "cost_usd": null,
+            json!({"schema": 1, "type": "end", "status": "finished", "exit_code": 0, "detail": "", "delivery": null,
+                "usage": {"input_tokens": 13, "output_tokens": 6, "cache_read_tokens": 5, "cache_write_tokens": 1, "cost_usd": null, "coverage": {"tokens": "all", "cost": null, "subagents": "none"},
                     "by_model": {
                         "m1": {"input_tokens": 10, "output_tokens": 2, "cache_read_tokens": 5, "cache_write_tokens": 1, "cost_usd": null},
                         "unknown": {"input_tokens": 3, "output_tokens": 4, "cache_read_tokens": null, "cache_write_tokens": null, "cost_usd": null}
@@ -110,7 +110,7 @@ fn normal_run_with_echo_uses_echo_result_and_run_usage() {
     assert_eq!(end["result"], "final answer");
     assert_eq!(
         end["usage"],
-        json!({"input_tokens": 7, "output_tokens": 8, "cache_read_tokens": null, "cache_write_tokens": 9, "cost_usd": null,
+        json!({"input_tokens": 7, "output_tokens": 8, "cache_read_tokens": null, "cache_write_tokens": 9, "cost_usd": null, "coverage": {"tokens": "all", "cost": null, "subagents": "none"},
             "by_model": {"m1": {"input_tokens": 7, "output_tokens": 8, "cache_read_tokens": null, "cache_write_tokens": 9, "cost_usd": null}}})
     );
 }
@@ -400,7 +400,9 @@ fn executable_that_cannot_start_gives_single_failed_end() {
     assert_eq!(end["type"], "end");
     assert_eq!(end["status"], "failed");
     assert_eq!(end["exit_code"], Value::Null);
-    assert_eq!(end["usage"], empty_usage());
+    let mut usage = empty_usage();
+    usage["coverage"] = Value::Null;
+    assert_eq!(end["usage"], usage);
     let prefix = format!("failed to start {}: ", env.bin().join("claude").display());
     assert!(
         end["detail"].as_str().unwrap().starts_with(&prefix),

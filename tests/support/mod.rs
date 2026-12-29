@@ -94,6 +94,7 @@ pub fn replay(adapter: &mut dyn Adapter, raw: &Path, prompt: &str) -> Vec<Value>
                 signal: None,
                 timeout: None,
                 limit: None,
+                delivery: None,
             };
             (exit, stderr_tail(&meta.stderr), launch.wrapped)
         }
@@ -103,6 +104,7 @@ pub fn replay(adapter: &mut dyn Adapter, raw: &Path, prompt: &str) -> Vec<Value>
                 signal: None,
                 timeout: None,
                 limit: None,
+                delivery: None,
             };
             (exit, String::new(), SandboxKind::None)
         }

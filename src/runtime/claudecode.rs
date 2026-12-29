@@ -11,9 +11,9 @@ use uuid::Uuid;
 use super::{Adapter, Failure, Invocation, Launch, Version, display_path};
 use crate::cli::{NetworkMode, RunArgs, Runtime};
 use crate::image::Image;
-use crate::json::{first_line, joined_text, optional_string, string};
+use crate::json::{first_line, joined_text, last_in_file, optional_string, string};
 use crate::network::{HostRule, PORT_PLACEHOLDER, ProxyEndpoint};
-use crate::output::{Record, SandboxKind, SubagentStatus, TokenCounts, Usage};
+use crate::output::{Record, SandboxKind, Scope, SubagentStatus, SubagentUse, TokenCounts, Usage};
 use crate::session::Session;
 use crate::transcript::{Transcript, find_file};
 
@@ -35,6 +35,8 @@ const SOCAT_LISTEN_IPV4: &str = "4";
 const AUTO_MEMORY_VARIABLE: &str = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
 const AUTO_MEMORY_DISABLED: &str = "1";
 const AUTO_MEMORY_SUBDIR: &str = "claude-memory";
+const SAVED_TOTAL: &str = "cost-state";
+const SAVED_CALL: &str = "assistant";
 const SUBAGENT_TOOL: &str = "Task";
 const SUBAGENT_TOOL_NAMES: [&str; 2] = ["Agent", "Task"];
 const HANDBACK_TOOL: &str = "SubagentHandback";
@@ -57,6 +59,8 @@ pub struct ClaudeCode {
     pending_usages: Vec<PendingUsage>,
     call_ids: HashMap<Option<String>, String>,
     last_result: Option<LastResult>,
+    resumed: bool,
+    earlier: Option<Reported>,
     session_id: String,
     saving: Saving,
 }
@@ -72,10 +76,86 @@ enum Saving {
 struct LastResult {
     is_error: bool,
     text: Option<String>,
-    by_model: Option<Vec<(String, TokenCounts)>>,
+    reported: Option<Reported>,
+    this_run_only: bool,
+    later_calls: Vec<PendingUsage>,
+    subagent_call_continued: bool,
+}
+
+struct Reported {
+    by_model: Vec<(String, TokenCounts)>,
     total_cost_usd: Option<f64>,
 }
 
+impl Reported {
+    fn read(models: &Value, total_cost_usd: &Value) -> Option<Reported> {
+        Some(Reported {
+            by_model: models
+                .as_object()?
+                .iter()
+                .map(|(model, usage)| (model.clone(), model_usage_counts(usage)))
+                .collect(),
+            total_cost_usd: total_cost_usd.as_f64(),
+        })
+    }
+
+    fn since(&self, earlier: &Reported) -> Option<Reported> {
+        let cost = |total_cost_usd| TokenCounts {
+            cost_usd: total_cost_usd,
+            ..TokenCounts::default()
+        };
+        let mut by_model = self.by_model.clone();
+        for (model, before) in &earlier.by_model {
+            let (_, now) = by_model.iter_mut().find(|(name, _)| name == model)?;
+            *now = now.since(before)?;
+        }
+        by_model.retain(|(_, counts)| counts.total() > 0);
+        Some(Reported {
+            by_model,
+            total_cost_usd: cost(self.total_cost_usd)
+                .since(&cost(earlier.total_cost_usd))?
+                .cost_usd,
+        })
+    }
+}
+
+impl LastResult {
+    fn note_call(&mut self, new_call: bool, call: &PendingUsage) {
+        let known = self
+            .later_calls
+            .iter_mut()
+            .find(|later| later.message_id == call.message_id);
+        match known {
+            Some(later) => *later = call.clone(),
+            None if new_call => self.later_calls.push(call.clone()),
+            None => self.subagent_call_continued |= call.parent.is_some(),
+        }
+    }
+
+    fn run_usage(&self) -> Option<Usage> {
+        let reported = self.reported.as_ref()?;
+        let models = reported
+            .by_model
+            .iter()
+            .map(|(model, counts)| (Some(model.as_str()), counts));
+        let later = self
+            .later_calls
+            .iter()
+            .map(|call| (call.model.as_deref(), &call.counts));
+        let mut usage = Usage::sum(models.chain(later));
+        if !self.later_calls.is_empty() {
+            usage.totals.cost_usd = None;
+            for counts in usage.by_model.values_mut() {
+                counts.cost_usd = None;
+            }
+        } else if !reported.by_model.is_empty() && reported.total_cost_usd.is_some() {
+            usage.totals.cost_usd = reported.total_cost_usd;
+        }
+        Some(usage)
+    }
+}
+
+#[derive(Clone)]
 struct PendingUsage {
     parent: Option<String>,
     message_id: String,
@@ -195,30 +275,31 @@ impl ClaudeCode {
         let message_id = string(&message["id"]);
         let model = optional_string(&message["model"]);
         let counts = counts(&message["usage"]);
+        let new_call = self.call_ids.get(&parent) != Some(&message_id);
+        let call = PendingUsage {
+            parent: parent.clone(),
+            message_id: message_id.clone(),
+            model,
+            counts,
+        };
+        if let Some(result) = &mut self.last_result {
+            result.note_call(new_call, &call);
+        }
         let mut records = Vec::new();
         match self
             .pending_usages
             .iter_mut()
             .find(|pending| pending.parent == parent)
         {
-            Some(pending) if pending.message_id == message_id => {
-                pending.model = model;
-                pending.counts = counts;
-            }
             Some(pending) => {
-                records.push(usage_record(pending));
-                pending.message_id = message_id.clone();
-                pending.model = model;
-                pending.counts = counts;
+                if pending.message_id != message_id {
+                    records.push(usage_record(pending));
+                }
+                *pending = call;
             }
-            None => self.pending_usages.push(PendingUsage {
-                parent: parent.clone(),
-                message_id: message_id.clone(),
-                model,
-                counts,
-            }),
+            None => self.pending_usages.push(call),
         }
-        if self.call_ids.get(&parent) != Some(&message_id) {
+        if new_call {
             self.call_ids.insert(parent.clone(), message_id);
             records.push(Record::CallStart {
                 parent: parent.clone(),
@@ -360,6 +441,19 @@ impl Adapter for ClaudeCode {
             Some(saved) => saved.id.clone(),
             None => Uuid::new_v4().to_string(),
         };
+        self.resumed = invocation.resume.is_some();
+        self.earlier = invocation.resume.as_ref().and_then(|saved| {
+            last_in_file(&saved.file, &[SAVED_TOTAL, SAVED_CALL], |line| {
+                match line["type"].as_str() {
+                    Some(SAVED_TOTAL) => {
+                        Some(Reported::read(&line["modelUsage"], &line["totalCostUSD"]))
+                    }
+                    Some(SAVED_CALL) => Some(None),
+                    _ => None,
+                }
+            })
+            .flatten()
+        });
         self.saving = match (&invocation.args.session_dir, &invocation.resume) {
             (None, _) => Saving::Off,
             (Some(_), Some(_)) => Saving::InPlace,
@@ -492,16 +586,18 @@ impl Adapter for ClaudeCode {
             Some("user") => self.translate_user(line),
             Some("system") => self.translate_system(line),
             Some("result") => {
+                let reported = Reported::read(&line["modelUsage"], &line["total_cost_usd"]);
+                let own = match (&reported, &self.earlier) {
+                    (Some(total), Some(earlier)) => total.since(earlier),
+                    _ => None,
+                };
                 self.last_result = Some(LastResult {
                     is_error: line["is_error"] == Value::Bool(true),
                     text: optional_string(&line["result"]),
-                    by_model: line["modelUsage"].as_object().map(|models| {
-                        models
-                            .iter()
-                            .map(|(model, usage)| (model.clone(), model_usage_counts(usage)))
-                            .collect()
-                    }),
-                    total_cost_usd: line["total_cost_usd"].as_f64(),
+                    this_run_only: !self.resumed || own.is_some(),
+                    reported: own.or(reported),
+                    later_calls: Vec::new(),
+                    subagent_call_continued: false,
                 });
                 Vec::new()
             }
@@ -515,19 +611,24 @@ impl Adapter for ClaudeCode {
             if let Some(text) = &result.text {
                 records.push(Record::Result { text: text.clone() });
             }
-            if let Some(by_model) = &result.by_model {
-                let mut usage = Usage::sum(
-                    by_model
-                        .iter()
-                        .map(|(model, counts)| (Some(model.as_str()), counts)),
-                );
-                if !by_model.is_empty() && result.total_cost_usd.is_some() {
-                    usage.totals.cost_usd = result.total_cost_usd;
-                }
-                records.push(Record::RunUsage(usage));
-            }
+            records.extend(result.run_usage().map(Record::RunUsage));
         }
         records
+    }
+
+    fn coverage(&self) -> (Scope, SubagentUse) {
+        let scope = match &self.last_result {
+            Some(result)
+                if result.reported.is_some()
+                    && result.this_run_only
+                    && result.later_calls.is_empty()
+                    && !result.subagent_call_continued =>
+            {
+                Scope::All
+            }
+            _ => Scope::Unknown,
+        };
+        (scope, SubagentUse::seen(!self.subagents.is_empty()))
     }
 
     fn failure(&self, exit_code: Option<i32>) -> Option<Failure> {
@@ -1495,6 +1596,68 @@ mod tests {
     }
 
     #[test]
+    fn a_resumed_run_reports_only_its_own_usage() {
+        let total = |models: Value, cost: f64| json!({"type": "result", "result": "r", "modelUsage": models, "total_cost_usd": cost});
+        let model = |input: u64, cost: f64| json!({"inputTokens": input, "costUSD": cost});
+        let saved = json!({"m1": model(100, 0.5), "m2": model(10, 0.25)});
+        let usage = |saved: &Value, result: &Value| {
+            let mut adapter = ClaudeCode::new();
+            adapter.resumed = true;
+            adapter.earlier = Reported::read(saved, &json!(0.75));
+            adapter.translate(result);
+            let (scope, _) = adapter.coverage();
+            match adapter.after_exit().pop() {
+                Some(Record::RunUsage(usage)) => (usage, scope),
+                other => panic!("{other:?}"),
+            }
+        };
+        let both = total(json!({"m1": model(140, 0.75), "m2": model(10, 0.25)}), 1.0);
+        let (resumed, scope) = usage(&saved, &both);
+        assert_eq!(scope, Scope::All);
+        assert_eq!(resumed.totals.input_tokens, Some(40));
+        assert_eq!(resumed.totals.cost_usd, Some(0.25));
+        assert!(!resumed.by_model.contains_key("m2"));
+        let smaller = total(json!({"m1": model(40, 0.25)}), 0.25);
+        for (saved, result, input) in [(&saved, &smaller, 40), (&Value::Null, &both, 150)] {
+            let (unknown, scope) = usage(saved, result);
+            assert_eq!(scope, Scope::Unknown);
+            assert_eq!(unknown.totals.input_tokens, Some(input));
+        }
+    }
+
+    #[test]
+    fn the_earlier_total_is_read_from_the_saved_session_unless_calls_follow_it() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("s.jsonl");
+        let call = r#"{"type":"assistant","message":{"id":"m"}}"#;
+        let total = r#"{"type":"cost-state","sessionId":"27a3","totalCostUSD":0.25,"totalAPIDuration":882,"modelUsage":{"m1":{"inputTokens":60,"outputTokens":30,"thinkingTokens":26,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"costUSD":0.25}}}"#;
+        for (saved, input, scope) in [
+            (format!("{call}\n{total}\n"), 40, Scope::All),
+            (format!("{call}\n{total}\n{call}\n"), 100, Scope::Unknown),
+            (format!("{call}\n"), 100, Scope::Unknown),
+        ] {
+            std::fs::write(&file, saved).unwrap();
+            let mut invocation =
+                invocation(false, &["--session-dir", "/saved", "--resume", SAVED_ID]);
+            invocation.resume = Some(saved_session(&file));
+            let mut adapter = ClaudeCode::new();
+            adapter
+                .launch(Path::new("/usr/bin/claude"), &invocation)
+                .unwrap();
+            adapter.translate(
+                &json!({"type": "result", "result": "r", "total_cost_usd": 0.5, "modelUsage": {
+                    "m1": {"inputTokens": 100, "outputTokens": 40, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "costUSD": 0.5}
+                }}),
+            );
+            assert_eq!(adapter.coverage().0, scope);
+            let Some(Record::RunUsage(usage)) = adapter.after_exit().pop() else {
+                panic!("no usage");
+            };
+            assert_eq!(usage.totals.input_tokens, Some(input));
+        }
+    }
+
+    #[test]
     fn result_gives_result_text_and_run_usage() {
         let mut adapter = ClaudeCode::new();
         let first =
@@ -1558,6 +1721,56 @@ mod tests {
             cost(json!({"type": "result", "total_cost_usd": 0, "modelUsage": {}})),
             None
         );
+    }
+
+    #[test]
+    fn calls_after_the_last_result_are_added_and_leave_the_cost_unknown() {
+        let result = |input: u64, cost: f64| {
+            json!({"type": "result", "result": "r", "total_cost_usd": cost, "modelUsage": {
+                "m1": {"inputTokens": input, "outputTokens": 50, "costUSD": cost}
+            }})
+        };
+        let text = json!({"type": "text", "text": "t"});
+        let run_usage = |adapter: &mut ClaudeCode| match adapter.after_exit().pop() {
+            Some(Record::RunUsage(usage)) => usage,
+            other => panic!("{other:?}"),
+        };
+        let mut adapter = ClaudeCode::new();
+        assert_eq!(adapter.coverage().0, Scope::Unknown);
+        adapter.translate(&assistant(None, "before", "m1", text.clone(), 1));
+        adapter.translate(&result(100, 0.25));
+        adapter.translate(&assistant(None, "before", "m1", text.clone(), 2));
+        assert_eq!(adapter.coverage(), (Scope::All, SubagentUse::None));
+        let usage = run_usage(&mut adapter);
+        assert_eq!(usage.totals.input_tokens, Some(100));
+        assert_eq!(usage.totals.cost_usd, Some(0.25));
+
+        adapter.translate(&assistant(Some("S"), "a", "m1", text.clone(), 3));
+        adapter.translate(&assistant(Some("S"), "a", "m1", text.clone(), 5));
+        adapter.translate(&assistant(Some("S"), "b", "m2", text, 7));
+        assert_eq!(adapter.coverage().0, Scope::Unknown);
+        let usage = run_usage(&mut adapter);
+        assert_eq!(usage.totals.input_tokens, Some(102));
+        assert_eq!(usage.totals.output_tokens, Some(62));
+        assert_eq!(usage.totals.cost_usd, None);
+        assert_eq!(usage.by_model["m1"].output_tokens, Some(55));
+        assert_eq!(usage.by_model["m1"].cost_usd, None);
+        assert_eq!(usage.by_model["m2"].output_tokens, Some(7));
+
+        adapter.translate(&result(200, 0.5));
+        assert_eq!(adapter.coverage().0, Scope::All);
+        adapter.translate(&assistant(
+            Some("S"),
+            "b",
+            "m2",
+            json!({"type": "text", "text": "t"}),
+            8,
+        ));
+        assert_eq!(adapter.coverage().0, Scope::Unknown);
+        let usage = run_usage(&mut adapter);
+        assert_eq!(usage.totals.input_tokens, Some(200));
+        assert_eq!(usage.totals.cost_usd, Some(0.5));
+        assert!(!usage.by_model.contains_key("m2"));
     }
 
     #[test]

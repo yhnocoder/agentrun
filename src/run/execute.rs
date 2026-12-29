@@ -12,13 +12,14 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tempfile::TempDir;
 
+use super::delivery::Expected;
 use super::signal::Signals;
-use super::{Caller, Guards, Resources, create_raw, elapsed_ms, path_texts};
+use super::{Caller, Guards, Resources, create_output, elapsed_ms, path_texts};
 use crate::cli::Runtime;
 use crate::network::{FilterProxy, Policy};
 use crate::output::{
-    Aggregator, Body, End, EndStatus, Event, Network, NetworkInfo, Output, REFRESH_PERIOD,
-    SandboxKind, Signal, Start, Translated,
+    Aggregator, Body, Delivery, DeliveryStatus, End, EndStatus, Event, Network, NetworkInfo,
+    Output, REFRESH_PERIOD, RunUsage, SandboxKind, Signal, Start, Translated, log_line,
 };
 use crate::process_tree;
 use crate::runtime::{
@@ -29,6 +30,7 @@ use crate::transcript;
 
 const STDERR_TAIL_BYTES: usize = DETAIL_MAX_CHARS * 4 + 3;
 const TEMP_ENV_VARS: [&str; 3] = ["TMPDIR", "TMP", "TEMP"];
+const DELIVERY_INCOMPLETE: &str = "delivery incomplete";
 const DRAIN_PERIOD: Duration = Duration::from_secs(1);
 
 pub struct Exit {
@@ -36,6 +38,12 @@ pub struct Exit {
     pub signal: Option<Signal>,
     pub timeout: Option<String>,
     pub limit: Option<String>,
+    pub delivery: Option<Delivery>,
+}
+
+struct Records {
+    raw: Option<File>,
+    event_log: Option<File>,
 }
 
 #[derive(Clone, Copy)]
@@ -72,6 +80,8 @@ pub(super) fn execute(
         launch,
         plan,
         raw,
+        mut event_log,
+        expected,
     } = resources;
     let debug = invocation.args.debug;
     let (sender, receiver) = mpsc::channel();
@@ -96,11 +106,12 @@ pub(super) fn execute(
         invocation.sandbox.mode,
         &invocation.sandbox.reason,
     );
-    if let Some(note) = session_dir_note(&invocation) {
+    for note in agent_writable_notes(&invocation) {
         output.add_note(note);
     }
     let rich_stderr = output.is_rich() && caller.stderr_is_terminal;
 
+    let expected = expected.map(|files| Expected::before_run(&invocation.cwd, &files));
     let hold = caller.signals.hold();
     let child = match spawn_runtime(&invocation, &launch, &invocation.tempdir) {
         Ok(child) => child,
@@ -108,6 +119,7 @@ pub(super) fn execute(
             caller.signals.finishing();
             let end = Event::now(Body::End(End::early(EndStatus::Failed, detail, started)));
             caller.emit(&mut output, &end);
+            let _ = write_log(&mut event_log, &end);
             if let Some(tempdir) = guards.tempdir.take() {
                 finish_tempdir(tempdir, debug);
             }
@@ -130,7 +142,10 @@ pub(super) fn execute(
         caller,
         output,
         adapter,
-        raw.map(|(_, file)| file),
+        Records {
+            raw: raw.map(|(_, file)| file),
+            event_log,
+        },
         debug,
         rich_stderr,
         limits,
@@ -162,6 +177,7 @@ pub(super) fn execute(
             .filter(|_| caller.signals.timed_out())
             .map(|seconds| format!("--timeout {seconds} reached")),
         limit: relay.limit.take(),
+        delivery: expected.map(|expected| expected.check()),
     };
     let store = invocation
         .args
@@ -178,15 +194,24 @@ pub(super) fn execute(
     Ok(status.exit_code())
 }
 
-fn session_dir_note(invocation: &Invocation) -> Option<String> {
-    // why(#117): 依赖 prepare 里的 create_store 已经创建了这个目录，contains 才能跟随符号链接比较；移到创建之前时只能按字面比较
-    let dir = invocation.args.session_dir.as_deref()?;
-    (invocation.sandbox.runs() && contains(&invocation.cwd, dir)).then(|| {
-        format!(
-            "--session-dir {} is inside the working directory. The agent can change the saved sessions",
-            dir.display()
-        )
-    })
+fn agent_writable_notes(invocation: &Invocation) -> Vec<String> {
+    // why(#117): 依赖启动前已经创建了会话目录与日志文件，contains 才能跟随符号链接比较；移到创建之前时只能按字面比较
+    let args = &invocation.args;
+    let paths = [
+        ("--session-dir", &args.session_dir, "the saved sessions"),
+        ("--event-log", &args.event_log, "the event log"),
+    ];
+    paths
+        .into_iter()
+        .filter_map(|(option, path, content)| Some((option, path.as_deref()?, content)))
+        .filter(|(_, path, _)| invocation.sandbox.runs() && contains(&invocation.cwd, path))
+        .map(|(option, path, content)| {
+            format!(
+                "{option} {} is inside the working directory. The agent can change {content}",
+                path.display()
+            )
+        })
+        .collect()
 }
 
 fn serve_proxy(
@@ -224,7 +249,7 @@ fn open_raw(
         Some(raw) => Ok(Some(raw)),
         None if debug => {
             let path = tempdir.join("raw.jsonl");
-            let file = create_raw(&path)?;
+            let file = create_output("raw file", &path)?;
             Ok(Some((path, file)))
         }
         None => Ok(None),
@@ -348,7 +373,7 @@ struct Relay<'a> {
     output: Output,
     aggregator: Aggregator,
     adapter: Box<dyn Adapter>,
-    raw: Option<File>,
+    records: Records,
     debug: bool,
     rich_stderr: bool,
     limits: Limits,
@@ -361,7 +386,7 @@ impl<'a> Relay<'a> {
         caller: &'a Caller,
         output: Output,
         adapter: Box<dyn Adapter>,
-        raw: Option<File>,
+        records: Records,
         debug: bool,
         rich_stderr: bool,
         limits: Limits,
@@ -371,7 +396,7 @@ impl<'a> Relay<'a> {
             output,
             aggregator: Aggregator::new(adapter.echoes_prompt()),
             adapter,
-            raw,
+            records,
             debug,
             rich_stderr,
             limits,
@@ -381,9 +406,19 @@ impl<'a> Relay<'a> {
     }
 
     fn begin(&mut self, start: Event, prompt: &str, images: Vec<String>) {
-        self.caller.emit(&mut self.output, &start);
+        self.emit(&start);
         for event in self.aggregator.begin(prompt, images) {
-            self.caller.emit(&mut self.output, &event);
+            self.emit(&event);
+        }
+    }
+
+    fn emit(&mut self, event: &Event) {
+        self.caller.emit(&mut self.output, event);
+        if let Err(error) = write_log(&mut self.records.event_log, event) {
+            self.records.event_log = None;
+            self.error_line(&format!(
+                "agentrun: cannot write the event log: {error}. The log stops here"
+            ));
         }
     }
 
@@ -419,13 +454,13 @@ impl<'a> Relay<'a> {
     }
 
     fn line(&mut self, content: &[u8]) {
-        if let Some(file) = self.raw.as_mut() {
+        if let Some(file) = self.records.raw.as_mut() {
             let _ = file.write_all(content);
             let _ = file.write_all(b"\n");
         }
         let translated = translate_line(content, self.adapter.as_mut(), &mut self.aggregator);
         for event in &translated.events {
-            self.caller.emit(&mut self.output, event);
+            self.emit(event);
         }
         if self.debug {
             for line in &translated.debug {
@@ -448,8 +483,7 @@ impl<'a> Relay<'a> {
     }
 
     fn network(&mut self, network: Network) {
-        self.caller
-            .emit(&mut self.output, &Event::now(Body::Network(network)));
+        self.emit(&Event::now(Body::Network(network)));
     }
 
     fn refresh(&mut self) {
@@ -467,7 +501,7 @@ impl<'a> Relay<'a> {
     ) -> (EndStatus, bool) {
         let session_id = store.and_then(|store| self.save_transcript(store));
         let (events, status) = conclude(
-            self.aggregator,
+            std::mem::replace(&mut self.aggregator, Aggregator::new(false)),
             self.adapter.as_mut(),
             wrapped,
             exit,
@@ -476,9 +510,9 @@ impl<'a> Relay<'a> {
             started,
         );
         for event in &events {
-            self.caller.emit(&mut self.output, event);
+            self.emit(event);
         }
-        drop(self.raw);
+        drop(self.records.raw);
         (status, self.unsaved)
     }
 }
@@ -604,6 +638,13 @@ fn forward_stderr(
     }
 }
 
+fn write_log(log: &mut Option<File>, event: &Event) -> std::io::Result<()> {
+    match (log, log_line(event)) {
+        (Some(file), Some(line)) => file.write_all(format!("{line}\n").as_bytes()),
+        _ => Ok(()),
+    }
+}
+
 pub fn stderr_tail(stderr: &str) -> String {
     detail_tail(stderr.trim_end())
 }
@@ -624,6 +665,7 @@ pub fn conclude(
     started: Instant,
 ) -> (Vec<Event>, EndStatus) {
     let mut events = aggregator.push(adapter.after_exit()).events;
+    let (scope, subagents) = adapter.coverage();
     let (rest, summary) = aggregator.finish();
     events.extend(rest);
     let (status, detail) = match (exit.signal, &exit.timeout, &exit.limit) {
@@ -631,7 +673,12 @@ pub fn conclude(
         (None, Some(timeout), _) => (EndStatus::Timeout, timeout.clone()),
         (None, None, limit) => match (adapter.failure(exit.code), limit) {
             // why(#86): 不能改成按是否发过 SIGTERM 判定，运行时已经在退出、退出码定为 0 之后才收到信号时会被误记为 limit
-            (None, _) => (EndStatus::Finished, String::new()),
+            (None, _) => match &exit.delivery {
+                Some(delivery) if delivery.status == DeliveryStatus::Failed => {
+                    (EndStatus::Failed, DELIVERY_INCOMPLETE.to_string())
+                }
+                _ => (EndStatus::Finished, String::new()),
+            },
             (Some(_), Some(limit)) => (EndStatus::Limit, limit.clone()),
             (Some(Failure::Message(detail)), None) => (EndStatus::Failed, detail),
             (Some(Failure::Unexplained), None) => (
@@ -646,7 +693,8 @@ pub fn conclude(
         exit_code: exit.code,
         detail,
         duration_ms: elapsed_ms(started),
-        usage: summary.usage,
+        delivery: exit.delivery.clone(),
+        usage: RunUsage::new(summary.usage, scope, subagents),
         result: summary.result,
         session_id,
     })));
@@ -667,7 +715,7 @@ mod tests {
 
     use super::*;
     use crate::cli::RunArgs;
-    use crate::output::{Record, Signal};
+    use crate::output::{Record, Scope, Signal, SubagentUse};
     use crate::transcript::Transcript;
 
     struct Reported(Option<Failure>);
@@ -697,6 +745,10 @@ mod tests {
             Vec::new()
         }
 
+        fn coverage(&self) -> (Scope, SubagentUse) {
+            (Scope::All, SubagentUse::None)
+        }
+
         fn failure(&self, _: Option<i32>) -> Option<Failure> {
             self.0.clone()
         }
@@ -712,6 +764,7 @@ mod tests {
             signal: None,
             timeout: None,
             limit: None,
+            delivery: None,
         };
         let (events, _) = conclude(
             Aggregator::new(false),
@@ -800,6 +853,7 @@ mod tests {
             signal,
             timeout: timeout.map(str::to_string),
             limit: limit.map(str::to_string),
+            delivery: None,
         };
         let failed = || Some(Failure::Message("failed".to_string()));
         let timeout = Some("--timeout 5 reached");

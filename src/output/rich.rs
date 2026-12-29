@@ -576,6 +576,7 @@ mod tests {
                 summary: String::new(),
                 denied: false,
                 error: Some(false),
+                duration_ms: 0,
             }));
             self.observe(&event, self.panel.started);
         }
@@ -1002,6 +1003,7 @@ mod tests {
             summary: summary.to_string(),
             denied: false,
             error: Some(false),
+            duration_ms: 0,
         }))
     }
 
@@ -1011,6 +1013,7 @@ mod tests {
             exit_code: Some(0),
             detail: String::new(),
             duration_ms: 1_000,
+            delivery: None,
             usage: Default::default(),
             result: None,
             session_id: None,
