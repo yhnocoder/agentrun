@@ -328,7 +328,7 @@ Bash: ls missing.txt</div>
 <p>沙箱启动不了。在 docker 容器里，设 <code>AGENTRUN_SANDBOX=off</code>，见<a href="#containers">在 docker 与 Cloud Managed 容器里运行</a>。在本机 Linux 上，确认装了 <code>bubblewrap</code> 与 <code>socat</code>；Ubuntu 23.10 及以后的版本还要给 <code>bwrap</code> 加一个 AppArmor profile，做法见<a href="isolation.html#apparmor">这里</a>。</p>
 
 <h3><code>claude not found in PATH</code></h3>
-<p>agentrun 在 PATH 里找不到运行时。确认运行时已经安装；它装在 PATH 之外时，用 <code>--path</code> 把它所在的目录加进来：</p>
+<p>agentrun 在 PATH 和<a href="session.html#path">常见的安装目录</a>里都找不到运行时。确认运行时已经安装；它装在其他位置时，用 <code>--path</code> 把它所在的目录加进来：</p>
 <pre><code class="language-bash">agentrun codex --path ~/tools/codex/bin --prompt "..."</code></pre>
 
 <h3><code>requires &gt;= X.Y.Z</code></h3>

@@ -1,14 +1,18 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::cli::Runtime;
-use crate::runtime::dsh;
+use crate::runtime::{codex, contains, dsh};
 
 pub const CODEX_AUTH_VARIABLE: &str = "AGENTRUN_CODEX_AUTH";
 pub const PI_AUTH_VARIABLE: &str = "AGENTRUN_PI_AUTH";
+const HOME_INSTALL_SUBDIR: &str = ".local/bin";
+const INSTALL_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
 const AGENTRUN_PREFIX: &[u8] = b"AGENTRUN_";
 const CODEX_REMOVED: [&str; 3] = ["CODEX_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL"];
 const CLAUDE_CODE_REMOVED_PREFIXES: [&[u8]; 2] = [b"ANTHROPIC_", b"CLAUDE_CODE_USE_"];
@@ -95,6 +99,50 @@ impl Session {
                 .map(|value| cwd.join(value))
         };
         value(variable).or_else(|| value("HOME").map(|home| home.join(home_subdir)))
+    }
+
+    pub fn find_runtime(&mut self, runtime: Runtime, cwd: &Path) -> Option<PathBuf> {
+        let name = runtime.executable();
+        let dirs: Vec<PathBuf> = self
+            .env
+            .get(OsStr::new("HOME"))
+            .filter(|home| !home.is_empty())
+            .map(|home| cwd.join(home).join(HOME_INSTALL_SUBDIR))
+            .into_iter()
+            .chain(INSTALL_DIRS.map(PathBuf::from))
+            .collect();
+        let app = (cfg!(target_os = "macos") && runtime == Runtime::Codex)
+            .then(|| Path::new(codex::MACOS_APP_EXECUTABLE));
+        find_executable(name, &self.path, cwd)
+            .or_else(|| self.find_installed(name, &dirs, app, cwd))
+    }
+
+    fn find_installed(
+        &mut self,
+        name: &str,
+        dirs: &[PathBuf],
+        app: Option<&Path>,
+        cwd: &Path,
+    ) -> Option<PathBuf> {
+        let dirs: Vec<&PathBuf> = dirs.iter().filter(|dir| !contains(cwd, dir)).collect();
+        let executable = dirs
+            .iter()
+            .map(|dir| dir.join(name))
+            .chain(app.map(Path::to_path_buf))
+            .find(|candidate| is_executable(candidate) && !contains(cwd, candidate))?;
+        if is_script(&executable) {
+            for dir in dirs {
+                if std::env::split_paths(&self.path).any(|listed| listed == *dir) {
+                    continue;
+                }
+                if !self.path.is_empty() {
+                    self.path.push(":");
+                }
+                self.path.push(dir);
+            }
+            self.env.insert(OsString::from("PATH"), self.path.clone());
+        }
+        Some(executable)
     }
 }
 
@@ -276,6 +324,13 @@ pub(crate) fn find_executable(name: &str, path: &OsStr, cwd: &Path) -> Option<Pa
         .map(|dir| cwd.join(dir).join(name))
         .find(|candidate| is_executable(candidate))
         .and_then(|candidate| std::path::absolute(candidate).ok())
+}
+
+fn is_script(path: &Path) -> bool {
+    let mut start = [0; 2];
+    File::open(path)
+        .and_then(|mut file| file.read_exact(&mut start))
+        .is_ok_and(|()| start == *b"#!")
 }
 
 pub(crate) fn is_executable(path: &Path) -> bool {
@@ -684,6 +739,59 @@ mod tests {
             find_executable("tool", OsStr::new(""), Path::new("/")),
             None
         );
+    }
+
+    #[test]
+    fn a_runtime_outside_path_is_found_in_order_and_only_a_script_extends_path() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let [work, first, second] = ["work", "first", "second"].map(|name| {
+            let dir = root.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            dir
+        });
+        let inside = work.join("bin");
+        std::fs::create_dir(&inside).unwrap();
+        let app = root.join("app");
+        let dirs = [inside.clone(), first.clone(), second.clone()];
+        let install = |path: &Path, content: &str| {
+            std::fs::write(path, content).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let find_with = |path: &str| {
+            let caller = pairs(&[("PATH", path)]);
+            let mut session = Session::assemble(Runtime::Codex, &caller, &[], &[], &[]);
+            let found = session.find_installed("tool", &dirs, Some(&app), &work);
+            assert_eq!(var(&session, "PATH"), session.path.to_str());
+            (found, session.path.into_string().unwrap())
+        };
+        let find = || find_with("/usr/bin");
+        let unchanged = "/usr/bin".to_string();
+        install(&inside.join("tool"), "#!/bin/sh\n");
+        assert_eq!(find(), (None, unchanged.clone()));
+        install(&app, "binary");
+        assert_eq!(find(), (Some(app.clone()), unchanged.clone()));
+        install(&second.join("tool"), "#!/usr/bin/env node\n");
+        assert_eq!(
+            find(),
+            (
+                Some(second.join("tool")),
+                format!("/usr/bin:{}:{}", first.display(), second.display())
+            )
+        );
+        let listed = format!("{}:/usr/bin", first.display());
+        assert_eq!(
+            find_with(&listed),
+            (
+                Some(second.join("tool")),
+                format!("{listed}:{}", second.display())
+            )
+        );
+        std::os::unix::fs::symlink(inside.join("tool"), first.join("tool")).unwrap();
+        assert_eq!(find().0, Some(second.join("tool")));
+        std::fs::remove_file(first.join("tool")).unwrap();
+        install(&first.join("tool"), "binary");
+        assert_eq!(find(), (Some(first.join("tool")), unchanged));
     }
 
     #[test]

@@ -25,7 +25,7 @@ use crate::network::{self, FilterProxy, ProxyEndpoint};
 use crate::output::{End, EndStatus, Event, Output, write_end};
 use crate::runtime::{self, Adapter, Invocation, Launch};
 use crate::sandbox;
-use crate::session::{SessionInputs, find_executable};
+use crate::session::SessionInputs;
 use crate::transcript::{self, Saved};
 use execute::execute;
 use signal::SharedWriter;
@@ -357,11 +357,12 @@ fn prepare(
         Some(path) => Some((path.clone(), create_output("raw file", path)?)),
         None => None,
     };
-    let session = inputs.assemble(runtime, &caller.env);
+    let mut session = inputs.assemble(runtime, &caller.env);
     let denied_reads =
         runtime::denied_reads(runtime, &args, &session, &cwd, &tempdir_base(caller))?;
     let mode = sandbox::resolve_mode(args.sandbox, session.sandbox.as_deref())?;
-    let executable = find_executable(runtime.executable(), &session.path, &cwd)
+    let executable = session
+        .find_runtime(runtime, &cwd)
         .ok_or_else(|| format!("{} not found in PATH", runtime.executable()))?;
     let sandbox = sandbox::check(mode, runtime, &session, &cwd, &|pid| {
         caller.signals.checking(pid)

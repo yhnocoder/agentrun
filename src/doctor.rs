@@ -28,7 +28,7 @@ use crate::runtime::{self, Adapter, Invocation, Version, codex};
 use crate::sandbox::{
     self, BWRAP_PREFIX, CANNOT_START_HINT, Sandbox, UNAVAILABLE_PREFIX, Wrapped, Wrapper,
 };
-use crate::session::{Session, SessionInputs, find_executable, home_placeholder};
+use crate::session::{Session, SessionInputs, home_placeholder};
 
 pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const USAGE_EXIT_CODE: u8 = 2;
@@ -132,6 +132,7 @@ pub(crate) fn selected(args: &[OsString]) -> bool {
 struct Target {
     runtime: Runtime,
     session: Session,
+    executable: Option<PathBuf>,
     mode: SandboxMode,
 }
 
@@ -276,10 +277,11 @@ fn plan(caller: &Caller, args: &DoctorArgs) -> Result<Plan, String> {
     let targets = runtimes
         .into_iter()
         .map(|runtime| {
-            let session = inputs.assemble(runtime, &caller.env);
+            let mut session = inputs.assemble(runtime, &caller.env);
             let mode = sandbox::resolve_mode(args.sandbox, session.sandbox.as_deref())?;
             Ok(Target {
                 runtime,
+                executable: session.find_runtime(runtime, &cwd),
                 session,
                 mode,
             })
@@ -494,8 +496,8 @@ impl Doctor {
 
     fn check_runtime(&self, target: &Target) {
         let runtime = target.runtime;
-        let executable = find_executable(runtime.executable(), &target.session.path, &self.cwd);
-        match &executable {
+        let executable = &target.executable;
+        match executable {
             Some(path) => {
                 let result = self.executable_version(target, path);
                 self.record_result(runtime, Check::Executable, result);
@@ -507,7 +509,7 @@ impl Doctor {
                 format!("{} not found in PATH", runtime.executable()),
             ),
         }
-        match &executable {
+        match executable {
             Some(executable) => {
                 let result = match runtime {
                     Runtime::ClaudeCode => self.claude_code_login(target, executable),

@@ -12,7 +12,9 @@ use agentrun::run::{Caller, Signals};
 use agentrun::runtime;
 
 use serde_json::Value;
-use support::env::Env;
+use support::env::{Env, write_script};
+
+const CONTAINS_EVERY_INSTALL_DIR: &str = "/";
 
 fn with_fake(name: &str) -> Env {
     Env::with(name, "#!/bin/sh\nexit 0\n")
@@ -262,7 +264,17 @@ fn limits_are_for_claude_code_and_pi_and_must_be_positive() {
     for runtime in ["claude-code", "pi"] {
         let detail = assert_rejected(&run(
             &env,
-            &[&[runtime, "--prompt", "hi"][..], &limits].concat(),
+            &[
+                &[
+                    runtime,
+                    "--cwd",
+                    CONTAINS_EVERY_INSTALL_DIR,
+                    "--prompt",
+                    "hi",
+                ][..],
+                &limits,
+            ]
+            .concat(),
         ));
         assert!(detail.ends_with("not found in PATH"), "{runtime}: {detail}");
     }
@@ -360,19 +372,69 @@ fn terminal_stdin_without_prompt_is_rejected() {
 #[test]
 fn prompt_from_stdin_passes_prompt_checks() {
     let env = Env::new();
-    let detail = assert_rejected(&run_with_stdin(&env, &["claude-code"], "fix the tests\n"));
+    let detail = assert_rejected(&run_with_stdin(
+        &env,
+        &["claude-code", "--cwd", CONTAINS_EVERY_INSTALL_DIR],
+        "fix the tests\n",
+    ));
     assert_eq!(detail, "claude not found in PATH");
+}
+
+#[test]
+fn a_runtime_in_the_home_install_directory_is_used_with_its_interpreter() {
+    let env = Env::new();
+    let bin = env.home().join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    write_script(&bin.join("interpreter"), "#!/bin/sh\necho started >&2\n");
+    let script = bin.join("claude");
+    write_script(&script, "#!/usr/bin/env interpreter\n");
+    let work = env.work();
+    let args = ["claude-code", "--cwd", work.to_str().unwrap()];
+    let args = [&args[..], &["--sandbox", "off", "--prompt", "hi"]].concat();
+    let start = |args: &[&str]| {
+        let output = command(&env, args)
+            .env("HOME", env.home())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        (text, String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    let (stdout, stderr) = start(&args);
+    assert!(stdout.contains(script.to_str().unwrap()), "{stdout}");
+    assert!(stderr.contains("started"), "{stderr}");
+    let home = env.home();
+    let args = [
+        "claude-code",
+        "--cwd",
+        home.to_str().unwrap(),
+        "--prompt",
+        "hi",
+    ];
+    let (stdout, _) = start(&args);
+    assert!(!stdout.contains(script.to_str().unwrap()), "{stdout}");
 }
 
 #[test]
 fn runtime_missing_from_path_is_rejected() {
     let env = Env::new();
     assert_eq!(
-        assert_rejected(&run(&env, &["claude-code", "--prompt", "hi"])),
+        assert_rejected(&run(
+            &env,
+            &[
+                "claude-code",
+                "--cwd",
+                CONTAINS_EVERY_INSTALL_DIR,
+                "--prompt",
+                "hi"
+            ]
+        )),
         "claude not found in PATH"
     );
     assert_eq!(
-        assert_rejected(&run(&env, &["pi", "--prompt", "hi"])),
+        assert_rejected(&run(
+            &env,
+            &["pi", "--cwd", CONTAINS_EVERY_INSTALL_DIR, "--prompt", "hi"]
+        )),
         "pi not found in PATH"
     );
 }
@@ -1005,10 +1067,21 @@ fn runtime_is_found_through_path_option() {
         "codex login file $HOME/.codex/auth.json not found. Run codex login, or pass its content in AGENTRUN_CODEX_AUTH"
     );
     assert!(env.leftovers().is_empty());
-    let output = command(&env, &["codex", "--sandbox", "off", "--prompt", "hi"])
-        .env("PATH", &empty)
-        .output()
-        .unwrap();
+    let output = command(
+        &env,
+        &[
+            "codex",
+            "--cwd",
+            CONTAINS_EVERY_INSTALL_DIR,
+            "--sandbox",
+            "off",
+            "--prompt",
+            "hi",
+        ],
+    )
+    .env("PATH", &empty)
+    .output()
+    .unwrap();
     assert_eq!(assert_rejected(&output), "codex not found in PATH");
 }
 

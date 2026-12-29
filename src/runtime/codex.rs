@@ -22,6 +22,8 @@ use crate::transcript::{Transcript, copy_into, find_file_within};
 pub(crate) const MIN_VERSION: Version = Version(0, 159, 2);
 pub(crate) const HOME_VARIABLE: &str = "CODEX_HOME";
 pub(crate) const HOME_SUBDIR: &str = ".codex";
+pub(crate) const MACOS_APP_EXECUTABLE: &str =
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
 const HOME_SUFFIX: &str = "-codex";
 const HOME_LABEL: &str = "codex home";
 const SESSIONS_SUBDIR: &str = "sessions";

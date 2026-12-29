@@ -37,6 +37,15 @@ fn run(env: &Env, args: &[&str]) -> Output {
     doctor(env, args).output().unwrap()
 }
 
+const CONTAINS_EVERY_INSTALL_DIR: &str = "/";
+
+fn run_without_install_dirs(env: &Env, args: &[&str]) -> Output {
+    doctor(env, args)
+        .current_dir(CONTAINS_EVERY_INSTALL_DIR)
+        .output()
+        .unwrap()
+}
+
 fn write_home(env: &Env, relative: &str, content: &str) -> PathBuf {
     let path = env.home().join(relative);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -177,7 +186,7 @@ fn credential_write_failure_exits_with_2() {
 #[test]
 fn missing_executable_fails_and_skips_login() {
     let env = Env::new();
-    let output = run(&env, &["claude-code", "--sandbox", "off"]);
+    let output = run_without_install_dirs(&env, &["claude-code", "--sandbox", "off"]);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         stdout_lines(&output),
@@ -188,7 +197,8 @@ fn missing_executable_fails_and_skips_login() {
             "[skip] claude-code  network     --network none",
         ]
     );
-    let output = run(&env, &["codex", "--sandbox", "off", "--network", "full"]);
+    let output =
+        run_without_install_dirs(&env, &["codex", "--sandbox", "off", "--network", "full"]);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         stdout_lines(&output),
@@ -1090,7 +1100,7 @@ fn doctor_connect_tunnels_through_the_proxy_or_connects_directly() {
 fn json_output_is_one_array_after_all_checks() {
     let env = Env::new();
     env.install("claude", CLAUDE_LOGGED_IN);
-    let output = run(
+    let output = run_without_install_dirs(
         &env,
         &["claude-code", "codex", "--sandbox", "off", "--json"],
     );
